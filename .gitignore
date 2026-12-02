@@ -1,0 +1,8 @@
+**/bin/
+**/obj/
+artifacts/
+.vs/
+*.user
+*.log
+.dotnet-home/
+TestResults/

@@ -1,0 +1,13 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/SaruKey.App/SaruKey.App.csproj" />
+    <Project Path="src/SaruKey.Core/SaruKey.Core.csproj" />
+    <Project Path="src/SaruKey.Windows/SaruKey.Windows.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/SaruKey.CoreTests/SaruKey.CoreTests.csproj" />
+    <Project Path="tests/SaruKey.NetworkTests/SaruKey.NetworkTests.csproj" />
+    <Project Path="tests/SaruKey.UpdateTests/SaruKey.UpdateTests.csproj" />
+    <Project Path="tests/SaruKey.WindowsTests/SaruKey.WindowsTests.csproj" />
+  </Folder>
+</Solution>

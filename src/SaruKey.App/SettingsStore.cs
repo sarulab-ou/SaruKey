@@ -1,0 +1,55 @@
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text.Json;
+using SaruKey.Core;
+
+namespace SaruKey.App;
+
+internal sealed class SettingsStore
+{
+    private readonly object gate = new();
+    public string DirectoryPath { get; }
+    private string FilePath => Path.Combine(DirectoryPath, "settings.json");
+    public SettingsStore(string? directory = null)
+    {
+        DirectoryPath = directory ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SaruKey");
+        Directory.CreateDirectory(DirectoryPath);
+        var user = WindowsIdentity.GetCurrent().User ?? throw new InvalidOperationException("Windows利用者を確認できません。");
+        var security = new DirectorySecurity();
+        security.SetAccessRuleProtection(true, false);
+        security.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.FullControl,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+        security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+            FileSystemRights.FullControl, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+            PropagationFlags.None, AccessControlType.Allow));
+        new DirectoryInfo(DirectoryPath).SetAccessControl(security);
+    }
+    public AppSettings Load()
+    {
+        lock (gate)
+        {
+            if (!File.Exists(FilePath)) return new();
+            try
+            {
+                var settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath)) ?? throw new JsonException();
+                if (string.IsNullOrWhiteSpace(settings.DeviceId) || string.IsNullOrWhiteSpace(settings.DeviceName) ||
+                    settings.ClientSlot is < 2 or > 4 || settings.ControlPort is < 1024 or > 65535 ||
+                    settings.BulkPort is < 1024 or > 65535 || settings.DiscoveryPort is < 1024 or > 65535 ||
+                    settings.ControlPort == settings.BulkPort || !Enum.IsDefined(settings.Role) || !Enum.IsDefined(settings.Layout))
+                    throw new JsonException("設定値が範囲外です。");
+                settings.TrustedDevices ??= []; settings.SlotAssignments ??= [];
+                return settings;
+            }
+            catch (JsonException e) { throw new InvalidDataException($"設定ファイルを読み込めません。修正または退避してください: {FilePath}", e); }
+        }
+    }
+    public void Save(AppSettings settings)
+    {
+        lock (gate)
+        {
+            var temp = FilePath + ".tmp";
+            File.WriteAllText(temp, JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true }));
+            File.Move(temp, FilePath, true);
+        }
+    }
+}
