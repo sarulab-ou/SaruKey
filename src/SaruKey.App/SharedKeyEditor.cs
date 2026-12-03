@@ -38,6 +38,7 @@ internal sealed class SharedKeyEditor : UserControl
         Controls.Add(layout);
         text.TextChanged += (_, _) => copy.Enabled = !string.IsNullOrWhiteSpace(text.Text);
         reveal.CheckedChanged += (_, _) => text.UseSystemPasswordChar = !reveal.Checked;
+        reveal.Checked = true;
         generate.Click += (_, _) => Key = Format(SharedConnectionKey.Generate());
         copy.Click += (_, _) =>
         {

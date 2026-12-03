@@ -36,6 +36,19 @@ Test("Mouse edge moves from PC1 to PC2", () =>
 {
     var r = Router(); r.Handle(new(InputKind.MouseMove, X: 1919, Y: 500)); Assert(r.ActiveSlot == 2);
 });
+Test("Screen edge switching can be disabled on master and slave while manual switching remains available", () =>
+{
+    var r = Router(); r.SwitchAtScreenEdge = false;
+    r.Handle(new(InputKind.MouseMove, X: 1919, Y: 500)); Assert(r.ActiveSlot == 1);
+    Assert(r.SwitchTo(2));
+    Thread.Sleep(200); // Wait for the normal post-switch edge cooldown.
+    InputEvent? move = null;
+    r.Send += (_, input) => { if (input.Kind == InputKind.MouseMove) move = input; };
+    r.Handle(new(InputKind.MouseMove, DeltaX: -3000));
+    Assert(r.ActiveSlot == 2 && move is { X: 0 }, "The remote pointer should stop at the edge.");
+    r.SwitchAtScreenEdge = true;
+    r.Handle(new(InputKind.MouseMove, DeltaX: -1)); Assert(r.ActiveSlot == 1);
+});
 Test("Dragging inhibits edge switching", () =>
 {
     var r = Router(); r.Handle(new(InputKind.MouseDown, 1)); r.Handle(new(InputKind.MouseMove, X: 1919, Y: 500)); Assert(r.ActiveSlot == 1);

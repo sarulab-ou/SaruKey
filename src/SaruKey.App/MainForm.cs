@@ -21,6 +21,7 @@ internal sealed partial class MainForm : Form
     private readonly SharedKeyEditor sharedKey = new() { Dock = DockStyle.Fill };
     private readonly Label pcNumber = new() { Text = "1", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
     private readonly ComboBox layout = new() { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
+    private readonly CheckBox screenEdgeSwitch = new() { Text = "画面端でPCを切り替える", AutoSize = true, Anchor = AnchorStyles.Left };
     private readonly CheckBox clipboardEnabled = new() { Text = "クリップボード・ファイル共有を有効にする", AutoSize = true };
     private readonly CheckBox autoStart = new() { Text = "Windowsへのログイン時に起動する", AutoSize = true };
     private readonly CheckBox signedTcp = new() { Text = "平文TCP（暗号化なし・両PCで有効にする）", AutoSize = true };
@@ -89,7 +90,12 @@ internal sealed partial class MainForm : Form
         body.RowStyles.Add(new(SizeType.Absolute, 40));
         AddRow(body, 0, "このPCの名前", deviceName);
         AddRow(body, 1, "役割", role); AddRow(body, 2, "このPCの番号", pcNumber);
-        AddRow(body, 3, "PCの配置", layout);
+        var layoutOptions = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty };
+        layoutOptions.ColumnStyles.Add(new(SizeType.Percent, 100));
+        layoutOptions.ColumnStyles.Add(new(SizeType.AutoSize));
+        layoutOptions.Controls.Add(layout, 0, 0);
+        layoutOptions.Controls.Add(screenEdgeSwitch, 1, 0);
+        AddRow(body, 3, "PCの配置", layoutOptions);
         for (int i = 1; i <= 3; i++) body.RowStyles.Add(new(SizeType.Absolute, 40));
         AddRow(body, 4, "共通キー", sharedKey); body.RowStyles.Add(new(SizeType.Absolute, 40));
         var options = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, FlowDirection = FlowDirection.TopDown };
@@ -118,6 +124,8 @@ internal sealed partial class MainForm : Form
         role.Items.AddRange(["master（PC 1）", "slave（PC 2〜4）"]); layout.Items.AddRange(["横一列：1 → 2 → 3 → 4", "2 × 2：上段 1・2 ／ 下段 3・4"]);
         deviceName.Text = settings.DeviceName; role.SelectedIndex = (int)settings.Role;
         layout.SelectedIndex = (int)settings.Layout; clipboardEnabled.Checked = settings.ClipboardEnabled; autoStart.Checked = settings.AutoStart;
+        screenEdgeSwitch.Checked = settings.SwitchAtScreenEdge;
+        screenEdgeSwitch.CheckedChanged += (_, _) => ApplyScreenEdgeSwitching();
         sharedKey.Key = settings.SharedKey;
         signedTcp.Checked = settings.UseSignedTcp;
         role.SelectedIndexChanged += (_, _) => UpdateControls();
@@ -178,6 +186,7 @@ internal sealed partial class MainForm : Form
         foreach (var control in new Control[] { deviceName, role, clipboardEnabled, autoStart }) control.Enabled = stopped;
         pcNumber.Text = isMaster ? "1" : "masterで割り当て";
         layout.Enabled = stopped && isMaster;
+        screenEdgeSwitch.Enabled = isMaster && receiverSession == null && !busy;
         sharedKey.Enabled = receiverSession == null && role.SelectedIndex == 0;
         sharedKey.ReadOnly = !stopped;
         signedTcp.Enabled = stopped && role.SelectedIndex == 0;
@@ -190,6 +199,22 @@ internal sealed partial class MainForm : Form
         sendFile.Enabled = !busy && (receiverSession != null ? ReceiverClipboardAllowed() : session != null && !paused && settings.ClipboardEnabled);
         pause.Text = (receiverSession != null ? receiverStatus?.Paused == true : paused) ? "共有を再開" : "一時停止";
         secureAttentionMenu.Enabled = session != null && settings.Role == DeviceRole.Controller && !paused;
+    }
+    private void ApplyScreenEdgeSwitching()
+    {
+        bool enabled = screenEdgeSwitch.Checked;
+        if (settings.SwitchAtScreenEdge == enabled) return;
+        try { store.SaveScreenEdgeSwitching(settings, enabled); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            screenEdgeSwitch.Checked = settings.SwitchAtScreenEdge;
+            Log("画面端での切り替え設定を保存できません: " + ex.Message);
+            return;
+        }
+        lock (routeGate)
+        {
+            if (router != null) router.SwitchAtScreenEdge = enabled;
+        }
     }
     private void SaveUiSettings()
     {
@@ -229,7 +254,10 @@ internal sealed partial class MainForm : Form
             });
             transport = new PeerTransport(store.DirectoryPath, store.Save);
             transport.ConfirmPairingAsync = ConfirmPairingAsync;
-            router = new InputRouter(new(settings.DeviceId, settings.DeviceName, 1, input.Desktop)) { Layout = settings.Layout };
+            router = new InputRouter(new(settings.DeviceId, settings.DeviceName, 1, input.Desktop))
+            {
+                Layout = settings.Layout, SwitchAtScreenEdge = settings.SwitchAtScreenEdge
+            };
             outgoing = Channel.CreateBounded<(string, long, InputEvent)>(new BoundedChannelOptions(2048) { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
             var localTransport = transport; var token = session.Token; var reader = outgoing.Reader;
             sender = Task.Run(async () =>
@@ -569,7 +597,7 @@ internal sealed partial class MainForm : Form
         "3. slaveに「新しいmasterの登録待ち：残り…」が表示されたら、masterの「slaveを探す」からPCと番号2〜4を選んで接続します。登録受付は5分間です。\n" +
         "4. 検索で見つからない場合は、masterの「IPアドレスで接続…」にslaveのIPv4を入力し、PCと番号を選びます。pingだけでなく、SaruKeyのUDP/TCP通信が許可されている必要があります。\n" +
         "5. 登録済みのPCはLAN内で自動的に再発見・再接続します。IP指定したslaveは接続を続けている間だけ記憶します。停止・アプリ再起動後は、検索できなければIPを再指定してください。\n\n" +
-        "Ctrl + Alt + 1：masterへ戻り、再接続待ちを取り消す\nCtrl + Alt + 2 / 3 / 4：各slaveへ切替。切断中は登録済みのPCへ再接続します。\n画面端からも切り替えられます。\n\n" +
+        "Ctrl + Alt + 1：masterへ戻り、再接続待ちを取り消す\nCtrl + Alt + 2 / 3 / 4：各slaveへ切替。切断中は登録済みのPCへ再接続します。\n「画面端でPCを切り替える」は接続中でもオン・オフできます。\n\n" +
         "文字・画像・単一ファイル（100MBまで）をコピーして別PCで貼り付けできます。ファイルは転送完了を待って貼り付けてください。\n\n" +
         "見つからない場合は、slaveの受信状態と、両PCが同じLANのプライベート／ドメインネットワークかを確認してください。TCP 47121・47122、検索はUDP 47123を使用します。\n\n" +
         "slaveはサービスでログイン・ロック・UAC画面の入力を受け付けます。masterの保護画面で一時停止した場合は、通常画面へ戻ってからCtrl + Alt + 2〜4または「共有を再開」を押してください。\n" +

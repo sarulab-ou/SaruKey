@@ -10,6 +10,7 @@ public sealed class InputRouter
     private DateTime edgeCooldown;
     private double x, y;
     public LayoutKind Layout { get; set; }
+    public bool SwitchAtScreenEdge { get; set; } = true;
     public int ActiveSlot { get; private set; } = 1;
     public IReadOnlyCollection<DeviceInfo> Devices => devices.Values;
     public event Action<int>? ActiveChanged;
@@ -70,7 +71,7 @@ public sealed class InputRouter
         var bounds = desktop.Bounds;
         int dx = x <= bounds.X ? -1 : x >= bounds.Right - 1 ? 1 : 0;
         int dy = y <= bounds.Y ? -1 : y >= bounds.Bottom - 1 ? 1 : 0;
-        if (buttons.Count == 0 && DateTime.UtcNow >= edgeCooldown && (dx != 0 || dy != 0))
+        if (SwitchAtScreenEdge && buttons.Count == 0 && DateTime.UtcNow >= edgeCooldown && (dx != 0 || dy != 0))
         {
             var slot = Neighbor(ActiveSlot, dx, dy);
             if (slot != 0 && devices.TryGetValue(slot, out var next))

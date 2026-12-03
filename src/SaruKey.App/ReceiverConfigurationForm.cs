@@ -10,7 +10,7 @@ internal sealed class ReceiverConfigurationForm : Form
     private readonly TextBox device = new() { Text = Environment.MachineName, Dock = DockStyle.Fill };
     private readonly SharedKeyEditor sharedKey = new();
     private readonly CheckBox sharing = new() { Text = "通常デスクトップでクリップボード・ファイル共有を許可", Checked = true, AutoSize = true };
-    private readonly CheckBox signedTcp = new() { Text = "平文TCP（暗号化なし・両PCで有効にする）", AutoSize = true };
+    private readonly CheckBox signedTcp = new() { Text = "平文TCP（暗号化なし・両PCで有効にする）", Checked = true, AutoSize = true };
     private readonly Label fingerprint = new() { Dock = DockStyle.Fill, AutoSize = true, MaximumSize = new(690, 0) };
     private readonly Label status = new() { Dock = DockStyle.Fill, AutoSize = true };
     private readonly Label registration = new() { Dock = DockStyle.Fill, AutoSize = true };
@@ -125,11 +125,14 @@ internal sealed class ReceiverConfigurationForm : Form
             if (IsDisposed || response.Status == null) return;
             latest = response.Status;
             fingerprint.Text = "このPCの確認用指紋:\n" + latest.Fingerprint;
-            if (!initialized && latest.Configured && latest.Settings is { } config)
+            if (!initialized && latest.Settings is { } config)
             {
-                device.Text = config.DeviceName;
-                sharing.Checked = config.ClipboardEnabled; sharedKey.Key = config.SharedKey; savedSharedKey = config.SharedKey;
                 signedTcp.Checked = config.UseSignedTcp;
+                if (latest.Configured)
+                {
+                    device.Text = config.DeviceName;
+                    sharing.Checked = config.ClipboardEnabled; sharedKey.Key = config.SharedKey; savedSharedKey = config.SharedKey;
+                }
             }
             initialized = true;
             UpdateRegistration();

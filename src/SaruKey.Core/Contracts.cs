@@ -40,6 +40,7 @@ public sealed class AppSettings
     public int BulkPort { get; set; } = 47122;
     public int DiscoveryPort { get; set; } = 47123;
     public LayoutKind Layout { get; set; }
+    public bool SwitchAtScreenEdge { get; set; } = true;
     public bool ClipboardEnabled { get; set; } = true;
     public bool AutoStart { get; set; }
     public List<TrustedDevice> TrustedDevices { get; set; } = [];

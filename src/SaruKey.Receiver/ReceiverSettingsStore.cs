@@ -27,7 +27,7 @@ public sealed class ReceiverSettingsStore
     {
         lock (_gate)
         {
-            if (!File.Exists(_path)) return new() { Role = DeviceRole.Client };
+            if (!File.Exists(_path)) return new() { Role = DeviceRole.Client, UseSignedTcp = true };
             return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(_path))
                 ?? throw new InvalidDataException("受信サービス設定を読み込めません。");
         }

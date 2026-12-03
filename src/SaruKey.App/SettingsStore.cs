@@ -29,7 +29,7 @@ internal sealed class SettingsStore
     {
         lock (gate)
         {
-            if (!File.Exists(FilePath)) return new() { SharedKey = SharedConnectionKey.Generate() };
+            if (!File.Exists(FilePath)) return new() { SharedKey = SharedConnectionKey.Generate(), UseSignedTcp = true };
             try
             {
                 var settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath)) ?? throw new JsonException();
@@ -50,6 +50,23 @@ internal sealed class SettingsStore
                 return settings;
             }
             catch (JsonException e) { throw new InvalidDataException($"設定ファイルを読み込めません。修正または退避してください: {FilePath}", e); }
+        }
+    }
+    public void SaveScreenEdgeSwitching(AppSettings current, bool enabled)
+    {
+        lock (gate)
+        {
+            // The live transport can mutate its trust and slot collections during a settings save.
+            AppSettings snapshot = File.Exists(FilePath) ? Load() : current;
+            bool previous = current.SwitchAtScreenEdge;
+            snapshot.SwitchAtScreenEdge = enabled;
+            try { Save(snapshot); }
+            catch
+            {
+                current.SwitchAtScreenEdge = previous;
+                throw;
+            }
+            current.SwitchAtScreenEdge = enabled;
         }
     }
     public void Save(AppSettings settings)
