@@ -24,6 +24,8 @@ internal sealed record WireMessage
     public ReceiverState? State { get; init; }
     public long Epoch { get; init; }
     public RemoteCommandResult? Result { get; init; }
+    public string? KeyNonce { get; init; }
+    public string? KeyProof { get; init; }
 }
 
 internal sealed record ClipboardOffer(string TransferId, long Version, string OriginId,

@@ -7,7 +7,7 @@ namespace SaruKey.Core.Networking;
 public sealed record DiscoveredController(string Name, string Host, int Port, string DeviceId);
 
 /// <summary>Best-effort LAN discovery. Results are untrusted hints, never pairing authorization.</summary>
-public static class DiscoveryService
+public static partial class DiscoveryService
 {
     internal sealed record DiscoveryPacket(string Type, string Nonce, string? Name = null, string? Id = null, int Port = 0);
 
@@ -52,7 +52,7 @@ public sealed partial class PeerTransport
             _discovery = new UdpClient(new IPEndPoint(IPAddress.Any, _settings.DiscoveryPort));
             Track(RespondToDiscoveryAsync(_discovery, ct));
         }
-        catch (SocketException) { Status("LAN内検索を利用できません。操作元PCのアドレスを入力してください。"); }
+        catch (SocketException) { Status("操作元の検索応答を開始できません。操作元から接続先を検索する機能は引き続き利用できます。"); }
     }
 
     private async Task RespondToDiscoveryAsync(UdpClient socket, CancellationToken ct)

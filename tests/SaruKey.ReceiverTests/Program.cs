@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using SaruKey.Core;
+using SaruKey.Core.Networking;
 using SaruKey.Core.Services;
 using SaruKey.Receiver;
 using SaruKey.Windows.Services;
@@ -13,6 +14,7 @@ var admin = new PipeCaller("fixture-admin", 1, 1, true, false, false, false);
 var user = new PipeCaller("fixture-user", 1, 2, false, true, false, false);
 var stranger = new PipeCaller("other-user", 2, 3, false, false, false, false);
 int checks = 0;
+long milliseconds = 1000;
 await using var host = new ReceiverHost(directory, "fixture-fingerprint", save =>
 {
     var transport = new FakeTransport(); transports.Add(transport); return transport;
@@ -21,7 +23,7 @@ await using var host = new ReceiverHost(directory, "fixture-fingerprint", save =
     calls.Enqueue(request);
     bool accepted = request.Operation is BrokerOperation.Status or BrokerOperation.Release || request.Epoch == brokerState.Epoch;
     return Task.FromResult(new BrokerResponse(accepted, "fixture result", brokerState));
-});
+}, () => Interlocked.Read(ref milliseconds));
 try
 {
     await host.InitializeAsync();
@@ -98,6 +100,10 @@ try
     }
     finally { stateGate.Release(); }
     await transition;
+    Check(!await network.ConfirmPairingAsync!(new(Guid.NewGuid().ToString("N"), "unattended", "AB")),
+        "new manual registrations are rejected while the receiver is on a secure desktop");
+    brokerState = new(14, true, false, true, true, desktop, "normal fixture");
+    await host.RefreshBrokerAsync();
     using var pairingCancellation = new CancellationTokenSource();
     Task<bool> pairing = network.ConfirmPairingAsync!(new(Guid.NewGuid().ToString("N"), "controller fixture", "AB", pairingCancellation.Token));
     await Until(() => host.GetStatus().PendingPairings.Length == 1);
@@ -112,6 +118,90 @@ try
     var store = new ReceiverSettingsStore(directory);
     var original = store.Load(); original.TrustedDevices.Add(new("preserved", "fixture", "AA"));
     Check(ReceiverSettingsStore.ApplyConfiguration(original, settings).TrustedDevices.Single().Id == "preserved", "reconfiguration preserves existing trust entries");
+
+    var keySettings = new AppSettings { DeviceName = "Hostless receiver", SharedKey = "00112233-44556677-8899AABB-CCDDEEFF" };
+    var configured = ReceiverSettingsStore.ApplyConfiguration(original, keySettings);
+    Check(configured.ControllerHost == "" && configured.SharedKey == "00112233445566778899AABBCCDDEEFF" && configured.TrustedDevices.Single().Id == "preserved",
+        "hostless configuration normalizes the common key without replacing identity or trust");
+    foreach (var invalid in new[] { "", "1234", "not-a-generated-key" })
+    {
+        try { ReceiverSettingsStore.ApplyConfiguration(original, new() { SharedKey = invalid }); throw new Exception("invalid key accepted"); }
+        catch (ArgumentException) { Check(true, "hostless configuration rejects an empty or invalid common key"); }
+    }
+    Check(!(await host.HandleRequestAsync(user, new(ReceiverOperation.AllowSharedKeyPairing), default)).Success,
+        "normal user cannot open a common-key enrollment window");
+    Check((await host.HandleRequestAsync(admin, new(ReceiverOperation.Configure, keySettings), default)).Success,
+        "administrator can configure a receiver without any host address");
+    network = transports.Last();
+    PairingRequest KeyRequest() => new(Guid.NewGuid().ToString("N"), "same-key controller", "AB", default, SharedKeyVerified: true);
+    Check(host.GetStatus().SharedKeyConfigured && host.GetStatus().Settings!.SharedKey == "" && host.GetStatus().PairingSecondsRemaining == 300,
+        "public status reports key presence and enrollment countdown without revealing the key");
+    var userStatus = await host.HandleRequestAsync(user, new(ReceiverOperation.Query), default);
+    var adminStatus = await host.HandleRequestAsync(admin, new(ReceiverOperation.Query), default);
+    var systemStatus = await host.HandleRequestAsync(new("system", 0, 4, true, false, false, true), new(ReceiverOperation.Query), default);
+    Check(userStatus.Status!.Settings!.SharedKey == "" && systemStatus.Status!.Settings!.SharedKey == "" &&
+        adminStatus.Status!.Settings!.SharedKey == configured.SharedKey, "only elevated administrator Query reveals the common key");
+    Check(await network.ConfirmPairingAsync!(KeyRequest()) && host.GetStatus().PendingPairings.Length == 0,
+        "verified common key enrolls during the administrator-opened normal-desktop window");
+    Check(!await network.ConfirmPairingAsync!(new(Guid.NewGuid().ToString("N"), "unproven controller", "AB")),
+        "key-configured receiver does not fall back to unproven manual pairing");
+    Interlocked.Add(ref milliseconds, 300_001);
+    Check(!await network.ConfirmPairingAsync!(KeyRequest()) && host.GetStatus().PairingSecondsRemaining == 0,
+        "new common-key enrollment expires after five minutes without wall-clock sleeps");
+    Check((await host.HandleRequestAsync(admin, new(ReceiverOperation.AllowSharedKeyPairing), default)).Success && await network.ConfirmPairingAsync!(KeyRequest()),
+        "administrator can explicitly reopen a timed-out enrollment window");
+    await host.HandleRequestAsync(user, new(ReceiverOperation.Pause), default);
+    await host.HandleRequestAsync(user, new(ReceiverOperation.Resume), default);
+    Check(!await network.ConfirmPairingAsync!(KeyRequest()), "pause closes enrollment and resume cannot silently reopen it");
+    await host.HandleRequestAsync(admin, new(ReceiverOperation.AllowSharedKeyPairing), default);
+    brokerState = new(20, true, true, false, true, desktop, "locked or UAC fixture");
+    await host.RefreshBrokerAsync();
+    Check(!await network.ConfirmPairingAsync!(KeyRequest()) &&
+        !(await host.HandleRequestAsync(admin, new(ReceiverOperation.AllowSharedKeyPairing), default)).Success,
+        "lock and UAC reject new same-key peers and cannot open an enrollment window");
+    brokerState = new(21, true, false, true, true, desktop, "unlocked fixture");
+    await host.RefreshBrokerAsync();
+    Check(!await network.ConfirmPairingAsync!(KeyRequest()), "unlock does not revive the enrollment window closed at lock");
+    await host.HandleRequestAsync(admin, new(ReceiverOperation.AllowSharedKeyPairing), default);
+    brokerState = ReceiverState.Unavailable("broker unavailable fixture");
+    await host.RefreshBrokerAsync();
+    Check(host.GetStatus().PairingSecondsRemaining == 0 && !await network.ConfirmPairingAsync!(KeyRequest()) &&
+        !(await host.HandleRequestAsync(admin, new(ReceiverOperation.AllowSharedKeyPairing), default)).Success,
+        "broker unavailability closes enrollment and prevents reopening while its desktop state is unknown");
+    brokerState = new(22, true, false, true, true, desktop, "broker recovered fixture");
+    await host.RefreshBrokerAsync();
+    Check(host.GetStatus().PairingSecondsRemaining == 0 && !await network.ConfirmPairingAsync!(KeyRequest()),
+        "broker recovery requires a new administrator enrollment request instead of reviving the old window");
+    await host.HandleRequestAsync(admin, new(ReceiverOperation.AllowSharedKeyPairing), default);
+    FakeTransport? restartedNetwork = null;
+    await using (var restarted = new ReceiverHost(directory, "fixture-fingerprint", _ => restartedNetwork = new(),
+        (request, ct) => Task.FromResult(new BrokerResponse(true, "fixture", brokerState)), () => Interlocked.Read(ref milliseconds)))
+    {
+        await restarted.InitializeAsync();
+        Check(restarted.GetStatus().SharedKeyConfigured && restarted.GetStatus().PairingSecondsRemaining == 0 &&
+            !await restartedNetwork!.ConfirmPairingAsync!(KeyRequest()), "service restart retains the key but never restores a new-peer enrollment window");
+    }
+    var failedTransport = new FakeTransport { StartFailure = new IOException("fixture discovery port unavailable") };
+    bool failStart = true;
+    await using (var repairable = new ReceiverHost(directory, "fixture-fingerprint", _ => failStart ? failedTransport : new FakeTransport(),
+        (request, ct) => Task.FromResult(new BrokerResponse(true, "fixture", brokerState))))
+    {
+        await repairable.InitializeAsync();
+        var failedStatus = await repairable.HandleRequestAsync(admin, new(ReceiverOperation.Query), default);
+        Check(failedStatus.Success && failedStatus.Status is { Configured: true, Running: false, PairingSecondsRemaining: 0 } &&
+            failedTransport.Disposed && failedStatus.Message.Contains("port unavailable", StringComparison.Ordinal),
+            "network startup failure disposes transport while administration remains available with retained settings");
+        var configureFailed = await repairable.HandleRequestAsync(admin, new(ReceiverOperation.Configure, keySettings), default);
+        Check(!configureFailed.Success && configureFailed.Status is { Running: false, PairingSecondsRemaining: 0 },
+            "configuration startup failure cannot report a running receiver or leave enrollment open");
+        failStart = false;
+        var repaired = await repairable.HandleRequestAsync(admin, new(ReceiverOperation.Configure, keySettings), default);
+        Check(repaired.Success && repaired.Status is { Running: true, PairingSecondsRemaining: > 0 },
+            "administrator can retry receiver configuration after network startup failure");
+    }
+    await host.HandleRequestAsync(admin, new(ReceiverOperation.Disable), default);
+    Check(host.GetStatus().PairingSecondsRemaining == 0 && new ReceiverSettingsStore(directory).Load().SharedKey == configured.SharedKey,
+        "disable closes enrollment while preserving the machine common key");
     Console.WriteLine($"All {checks} receiver fixture checks passed. No services installed or desktops changed.");
 }
 finally
@@ -143,14 +233,17 @@ sealed class FakeTransport : IPeerTransport
     public IReadOnlyDictionary<string, ReceiverState> PeerStates => new Dictionary<string, ReceiverState>();
     public ReceiverState? State;
     public ClipboardContent? LastClipboard;
+    public Exception? StartFailure;
+    public bool Disposed;
     public void Connect() => PeerConnected?.Invoke(new("controller", "fixture", 1, new([new(0, 0, 1920, 1080)])));
     public void Input(InputEvent input) => InputReceived?.Invoke("controller", input);
     public void Clipboard(ClipboardContent content) => ClipboardReceived?.Invoke("controller", content);
     public Task SetReceiverStateAsync(ReceiverState state, CancellationToken cancellationToken = default) { State = state; return Task.CompletedTask; }
     public Task<RemoteCommandResult> RequestSecureAttentionAsync(string peerId, CancellationToken cancellationToken = default) => Task.FromResult(new RemoteCommandResult(false, "fixture"));
-    public Task StartAsync(AppSettings settings, DesktopInfo desktop, CancellationToken cancellationToken = default) => Task.CompletedTask;
+    public Task StartAsync(AppSettings settings, DesktopInfo desktop, CancellationToken cancellationToken = default) =>
+        StartFailure is null ? Task.CompletedTask : Task.FromException(StartFailure);
     public Task SendInputAsync(string peerId, InputEvent input, CancellationToken cancellationToken = default) => Task.CompletedTask;
     public Task SendClipboardAsync(ClipboardContent content, string? targetPeerId = null, CancellationToken cancellationToken = default) { LastClipboard = content; return Task.CompletedTask; }
     public Task StopAsync() { PeerDisconnected?.Invoke("controller"); return Task.CompletedTask; }
-    public ValueTask DisposeAsync() => new(StopAsync());
+    public ValueTask DisposeAsync() { Disposed = true; return new(StopAsync()); }
 }

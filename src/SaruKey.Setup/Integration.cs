@@ -7,7 +7,7 @@ internal sealed record FirewallRule(string Name, string Application, string Port
 internal static class Integration
 {
     private const string Group = "SaruKey v2 owned rules";
-    private static readonly string[] RuleNames = ["SaruKey v2 controller TCP", "SaruKey v2 controller discovery", "SaruKey v2 receiver TCP"];
+    private static readonly string[] RuleNames = ["SaruKey v2 controller TCP", "SaruKey v2 controller discovery", "SaruKey v2 receiver TCP", "SaruKey v2 receiver discovery"];
     private static dynamic Firewall() => Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FwPolicy2") ?? throw new InvalidOperationException("Windows Firewall unavailable."))!;
     public static List<FirewallRule> ReadFirewall(string installRoot)
     {
@@ -33,8 +33,9 @@ internal static class Integration
         var rules = new List<FirewallRule>();
         rules.Add(new(RuleNames[0], Path.Combine(installRoot, "SaruKey.exe"), "47121,47122", "*", 6, 3, "LocalSubnet", true, 1, 1, Group));
         rules.Add(new(RuleNames[1], Path.Combine(installRoot, "SaruKey.exe"), "47123", "*", 17, 3, "LocalSubnet", true, 1, 1, Group));
-        // The receiver is a client and does not listen on a network port.
+        // Data channels remain outbound; only bounded LAN discovery/invitations listen on UDP.
         rules.Add(new(RuleNames[2], Path.Combine(installRoot, "SaruKey.Receiver.exe"), "*", "47121,47122", 6, 3, "LocalSubnet", true, 1, 2, Group));
+        rules.Add(new(RuleNames[3], Path.Combine(installRoot, "SaruKey.Receiver.exe"), "47123", "*", 17, 3, "LocalSubnet", true, 1, 1, Group));
         RestoreFirewall(installRoot, rules);
     }
     public static void RestoreFirewall(string installRoot, List<FirewallRule> rules)

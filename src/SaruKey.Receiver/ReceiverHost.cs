@@ -22,6 +22,8 @@ public sealed partial class ReceiverHost : IAsyncDisposable
         { SingleReader = false, FullMode = BoundedChannelFullMode.Wait });
     private readonly CancellationTokenSource _stop = new();
     private readonly string _fingerprint;
+    private readonly Func<long> _monotonicMilliseconds;
+    private long _sharedKeyPairingUntil;
     private AppSettings _settings;
     private AppSettings _settingsSnapshot;
     private IPeerTransport? _transport;
@@ -43,7 +45,7 @@ public sealed partial class ReceiverHost : IAsyncDisposable
 
     // Dependency injection permits fixture tests without installing services or touching desktops.
     public ReceiverHost(string directory, string fingerprint, Func<Action<AppSettings>, IPeerTransport> createTransport,
-        Func<BrokerRequest, CancellationToken, Task<BrokerResponse>> broker)
+        Func<BrokerRequest, CancellationToken, Task<BrokerResponse>> broker, Func<long>? monotonicMilliseconds = null)
     {
         _directory = Path.GetFullPath(directory);
         _store = new(_directory);
@@ -53,10 +55,24 @@ public sealed partial class ReceiverHost : IAsyncDisposable
         _fingerprint = fingerprint;
         _createTransport = createTransport;
         _broker = broker;
+        _monotonicMilliseconds = monotonicMilliseconds ?? (() => Environment.TickCount64);
     }
 
-    public ReceiverStatus GetStatus() => new(_store.Configured, _transport is not null, _paused, _fingerprint,
-        Volatile.Read(ref _state), ReceiverSettingsStore.Clone(Volatile.Read(ref _settingsSnapshot)), _pairings.Values.Select(p => p.Request).ToArray(), _message);
+    public ReceiverStatus GetStatus(bool includeSharedKey = false)
+    {
+        var settings = ReceiverSettingsStore.Clone(Volatile.Read(ref _settingsSnapshot));
+        bool keyConfigured = !string.IsNullOrEmpty(settings.SharedKey);
+        if (!includeSharedKey) settings.SharedKey = "";
+        return new(_store.Configured, _transport is not null, _paused, _fingerprint,
+            Volatile.Read(ref _state), settings, _pairings.Values.Select(p => p.Request).ToArray(), _message,
+            keyConfigured, NormalPairingDesktop && keyConfigured
+                ? (int)Math.Clamp((Interlocked.Read(ref _sharedKeyPairingUntil) - _monotonicMilliseconds() + 999) / 1000, 0, 300) : 0);
+    }
+
+    private bool NormalPairingDesktop => _store.Configured && !Volatile.Read(ref _paused) &&
+        Volatile.Read(ref _brokerState) is { Ready: true, SecureDesktop: false };
+
+    private void ClosePairingWindow() => Interlocked.Exchange(ref _sharedKeyPairingUntil, 0);
 
     private void SaveSettings(AppSettings settings)
     {
@@ -69,7 +85,16 @@ public sealed partial class ReceiverHost : IAsyncDisposable
     public async Task InitializeAsync(CancellationToken ct = default)
     {
         await RefreshBrokerAsync(ct).ConfigureAwait(false);
-        if (_store.Configured) await RestartTransportAsync(ct).ConfigureAwait(false);
+        if (_store.Configured)
+        {
+            try { await RestartTransportAsync(ct).ConfigureAwait(false); }
+            catch (Exception e) when (e is ArgumentException or IOException or InvalidOperationException)
+            {
+                // Keep the administration pipe available when a port or saved setting
+                // needs repair; a failed network start must not take down the service.
+                _message = e.Message;
+            }
+        }
         _pollTask ??= PollBrokerAsync(_stop.Token);
         _inputTask ??= PumpInputsAsync(_stop.Token);
     }
@@ -102,7 +127,8 @@ public sealed partial class ReceiverHost : IAsyncDisposable
     {
         if (!caller.IsActiveConsoleUser && !caller.IsElevatedAdministrator && !caller.IsSystem)
             return new(false, "このセッションからは操作できません。");
-        if (request.Operation == ReceiverOperation.Query) return new(true, _message, GetStatus());
+        if (request.Operation == ReceiverOperation.Query) return new(true, _message,
+            GetStatus(caller.IsElevatedAdministrator && !caller.IsSystem));
         if (request.Operation is not (ReceiverOperation.Pause or ReceiverOperation.Resume) && !caller.IsElevatedAdministrator && !caller.IsSystem)
             return new(false, "設定や信頼の変更には管理者権限が必要です。", GetStatus());
         await _operations.WaitAsync(ct).ConfigureAwait(false);
@@ -112,12 +138,25 @@ public sealed partial class ReceiverHost : IAsyncDisposable
             {
                 case ReceiverOperation.Configure:
                     var updated = ReceiverSettingsStore.ApplyConfiguration(_settings, request.Settings ?? throw new ArgumentException("設定がありません。"));
+                    await RefreshBrokerAsync(ct).ConfigureAwait(false);
+                    bool allowRegistration = caller.IsElevatedAdministrator && !caller.IsSystem &&
+                        _brokerState is { Ready: true, SecureDesktop: false } && updated.SharedKey.Length > 0;
+                    ClosePairingWindow();
                     await StopTransportAsync().ConfigureAwait(false);
                     _settings = updated; SaveSettings(updated); _store.SetEnabled(true); _paused = false;
+                    if (allowRegistration) Interlocked.Exchange(ref _sharedKeyPairingUntil, _monotonicMilliseconds() + 300_000);
                     await RefreshStateAsync(ct).ConfigureAwait(false);
                     await RestartTransportAsync(ct).ConfigureAwait(false);
                     break;
+                case ReceiverOperation.AllowSharedKeyPairing:
+                    await RefreshBrokerAsync(ct).ConfigureAwait(false);
+                    if (!caller.IsElevatedAdministrator || caller.IsSystem || !NormalPairingDesktop || string.IsNullOrEmpty(_settings.SharedKey))
+                        return new(false, "登録済みの共通キーを使い、通常デスクトップの管理者設定から登録待ちを開始してください。", GetStatus());
+                    Interlocked.Exchange(ref _sharedKeyPairingUntil, _monotonicMilliseconds() + 300_000);
+                    _message = "同じ共通キーの操作元を5分間登録できます。";
+                    break;
                 case ReceiverOperation.Disable:
+                    ClosePairingWindow();
                     _store.SetEnabled(false); _paused = false;
                     await StopTransportAsync().ConfigureAwait(false);
                     await RefreshStateAsync(ct).ConfigureAwait(false);
@@ -126,10 +165,14 @@ public sealed partial class ReceiverHost : IAsyncDisposable
                 case ReceiverOperation.Pause:
                 case ReceiverOperation.Resume:
                     _paused = request.Operation == ReceiverOperation.Pause;
+                    if (_paused) ClosePairingWindow();
                     await RefreshStateAsync(ct).ConfigureAwait(false);
                     if (_paused) await ReleaseAsync(ct).ConfigureAwait(false);
                     break;
                 case ReceiverOperation.PairingDecision:
+                    await RefreshBrokerAsync(ct).ConfigureAwait(false);
+                    if (request.Approved && !NormalPairingDesktop)
+                        return new(false, "新しい操作元の登録はログイン・ロック解除後の通常デスクトップで行ってください。", GetStatus());
                     if (request.PairingId is null || !_pairings.TryGetValue(request.PairingId, out var pairing))
                         return new(false, "この承認依頼は期限切れです。", GetStatus());
                     pairing.Completion.TrySetResult(request.Approved);
@@ -175,9 +218,18 @@ public sealed partial class ReceiverHost : IAsyncDisposable
         };
         transport.ClipboardReceived += (peerId, content) => _ = ReceiveClipboardAsync(content);
         transport.SecureAttentionHandler = SecureAttentionAsync;
-        await transport.SetReceiverStateAsync(_state, ct).ConfigureAwait(false);
-        var desktop = _state.Desktop.Screens.Length > 0 ? _state.Desktop : new DesktopInfo([new(0, 0, 1920, 1080)]);
-        await transport.StartAsync(_settings, desktop, _stop.Token).ConfigureAwait(false);
+        try
+        {
+            await transport.SetReceiverStateAsync(_state, ct).ConfigureAwait(false);
+            var desktop = _state.Desktop.Screens.Length > 0 ? _state.Desktop : new DesktopInfo([new(0, 0, 1920, 1080)]);
+            await transport.StartAsync(_settings, desktop, _stop.Token).ConfigureAwait(false);
+        }
+        catch
+        {
+            ClosePairingWindow();
+            await StopTransportAsync().ConfigureAwait(false);
+            throw;
+        }
     }
 
     private async Task StopTransportAsync()
@@ -193,11 +245,19 @@ public sealed partial class ReceiverHost : IAsyncDisposable
 
     private async Task<bool> ConfirmPairingAsync(PairingRequest request)
     {
+        // Possession of the common key never permits enrollment at boot, lock, or UAC.
+        // Only a bounded window explicitly opened by an elevated local configuration can do so.
+        await RefreshBrokerAsync(request.CancellationToken).ConfigureAwait(false);
+        if (!NormalPairingDesktop) return false;
+        if (request.SharedKeyVerified)
+            return !string.IsNullOrEmpty(Volatile.Read(ref _settingsSnapshot).SharedKey) &&
+                Interlocked.Read(ref _sharedKeyPairingUntil) > _monotonicMilliseconds();
+        if (!string.IsNullOrEmpty(Volatile.Read(ref _settingsSnapshot).SharedKey)) return false;
         string id = Guid.NewGuid().ToString("N");
         var wait = new PairingWait(new(id, request.DeviceId, request.Name, request.Fingerprint),
             new(TaskCreationOptions.RunContinuationsAsynchronously));
         _pairings[id] = wait;
-        try { return await wait.Completion.Task.WaitAsync(request.CancellationToken).ConfigureAwait(false); }
+        try { return await wait.Completion.Task.WaitAsync(request.CancellationToken).ConfigureAwait(false) && NormalPairingDesktop; }
         finally { _pairings.TryRemove(id, out _); }
     }
 
@@ -213,6 +273,11 @@ public sealed partial class ReceiverHost : IAsyncDisposable
             Interlocked.Exchange(ref _bridgeSeen, 0);
         }
         Volatile.Write(ref _brokerState, next);
+        if (!next.Ready || next.SecureDesktop)
+        {
+            ClosePairingWindow();
+            foreach (var wait in _pairings.Values) wait.Completion.TrySetResult(false);
+        }
         await RefreshStateAsync(ct).ConfigureAwait(false);
     }
 

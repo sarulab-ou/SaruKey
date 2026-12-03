@@ -307,6 +307,7 @@ try
     }
 
     Console.WriteLine("All network integration checks passed.");
+    await SharedDiscoveryTests.RunAsync();
 }
 catch (Exception error)
 {

@@ -11,6 +11,26 @@ void Check(bool result, string name) { if (!result) throw new Exception(name); a
 async Task Reject<T>(Func<Task> action, string name) where T : Exception
 { try { await action(); throw new Exception(name + ": accepted"); } catch (T) { assertions++; } }
 
+var serviceSnapshot = new ServiceServerSnapshot(123, 4, 0x10, 0x10,
+    '"' + Path.Combine(ServicePaths.InstallDirectory, "SaruKey.Receiver.exe") + '"', @"NT AUTHORITY\LocalService", 3);
+Check(ServiceServerIdentity.Matches(ServicePaths.ReceiverPipe, 123, serviceSnapshot), "SCM receiver identity without process-token access");
+Check(ServiceServerIdentity.Matches(ServicePaths.ClipboardPipe, 123, serviceSnapshot), "clipboard pipe requires the same receiver service");
+Check(!ServiceServerIdentity.Matches(ServicePaths.ReceiverPipe, 124, serviceSnapshot), "SCM PID mismatch rejects squatted pipe");
+Check(!ServiceServerIdentity.Matches(ServicePaths.ReceiverPipe, 0, serviceSnapshot with { ProcessId = 0 }), "SCM zero PID never authenticates");
+Check(!ServiceServerIdentity.Matches(ServicePaths.ReceiverPipe, 123, serviceSnapshot with { State = 1 }), "stopped SCM service rejected");
+Check(!ServiceServerIdentity.Matches(ServicePaths.ReceiverPipe, 123, serviceSnapshot with { State = 2 }), "starting SCM service waits until running");
+Check(!ServiceServerIdentity.Matches(ServicePaths.ReceiverPipe, 123, serviceSnapshot with { StatusType = 0x20 }), "shared-process status rejected");
+Check(!ServiceServerIdentity.Matches(ServicePaths.ReceiverPipe, 123, serviceSnapshot with { ConfiguredType = 0x20 }), "shared-process configuration rejected");
+Check(!ServiceServerIdentity.Matches(ServicePaths.ReceiverPipe, 123, serviceSnapshot with { Account = "LocalSystem" }), "unexpected receiver account rejected");
+Check(!ServiceServerIdentity.Matches(ServicePaths.ReceiverPipe, 123, serviceSnapshot with { SidType = 0 }), "disabled service SID rejected");
+Check(!ServiceServerIdentity.Matches(ServicePaths.ReceiverPipe, 123, serviceSnapshot with { SidType = 1 }), "receiver must retain restricted service SID");
+Check(!ServiceServerIdentity.Matches(ServicePaths.ReceiverPipe, 123, serviceSnapshot with { BinaryPath = serviceSnapshot.BinaryPath + " --other" }), "unexpected service arguments rejected");
+Check(!ServiceServerIdentity.Matches(ServicePaths.ReceiverPipe, 123, serviceSnapshot with { BinaryPath = @"C:\Users\Public\SaruKey.Receiver.exe" }), "unprotected service path rejected");
+Check(!ServiceServerIdentity.Matches(ServicePaths.BrokerPipe, 123, serviceSnapshot), "receiver cannot impersonate broker");
+var brokerSnapshot = serviceSnapshot with { BinaryPath = '"' + Path.Combine(ServicePaths.InstallDirectory, "SaruKey.Broker.exe") + '"', Account = "LocalSystem", SidType = 1 };
+Check(ServiceServerIdentity.Matches(ServicePaths.BrokerPipe, 123, brokerSnapshot), "SCM broker identity for restricted receiver caller");
+Check(!ServiceServerIdentity.Matches(ServicePaths.BrokerPipe, 123, brokerSnapshot with { SidType = 0 }), "broker SID requirement preserved");
+
 long clock = 100;
 var lease = new InputLease(() => clock);
 Check(!lease.Accepts(1), "unarmed rejects");

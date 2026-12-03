@@ -1,4 +1,5 @@
 using SaruKey.Core;
+using SaruKey.Core.Networking;
 using SaruKey.Core.Services;
 
 namespace SaruKey.App;
@@ -7,11 +8,15 @@ namespace SaruKey.App;
 internal sealed class ReceiverConfigurationForm : Form
 {
     private readonly TextBox device = new() { Text = Environment.MachineName, Dock = DockStyle.Fill };
-    private readonly TextBox host = new() { Dock = DockStyle.Fill, PlaceholderText = "操作元のPC名 または IPアドレス" };
+    private readonly TextBox host = new() { Dock = DockStyle.Fill, PlaceholderText = "空欄で自動接続（従来の手動接続だけ入力）" };
+    private readonly SharedKeyEditor sharedKey = new();
     private readonly NumericUpDown slot = new() { Minimum = 2, Maximum = 4, Value = 2, Dock = DockStyle.Fill };
     private readonly CheckBox sharing = new() { Text = "通常デスクトップでクリップボード・ファイル共有を許可", Checked = true, AutoSize = true };
     private readonly Label fingerprint = new() { Dock = DockStyle.Fill, AutoSize = true, MaximumSize = new(690, 0) };
     private readonly Label status = new() { Dock = DockStyle.Fill, AutoSize = true };
+    private readonly Label registration = new() { Dock = DockStyle.Fill, AutoSize = true };
+    private readonly Button save = new() { Text = "保存して受信を開始", AutoSize = true };
+    private readonly Button allowRegistration = new() { Text = "登録待ちを開始（5分）", AutoSize = true, Enabled = false };
     private readonly ListBox peers = new() { Dock = DockStyle.Fill };
     private readonly System.Windows.Forms.Timer timer = new() { Interval = 800 };
     private readonly CancellationTokenSource stop = new();
@@ -20,33 +25,46 @@ internal sealed class ReceiverConfigurationForm : Form
     private readonly HashSet<string> displayed = [];
     private ReceiverStatus? latest;
     private bool polling, initialized, saving;
+    private string savedSharedKey = "";
 
     public ReceiverConfigurationForm(ReceiverConfigurationDefaults? defaults = null)
     {
         this.defaults = defaults; stopToken = stop.Token;
         if (defaults != null)
         { device.Text = defaults.DeviceName; host.Text = defaults.ControllerHost; slot.Value = defaults.ClientSlot; sharing.Checked = defaults.ClipboardEnabled; }
-        Text = "SaruKey — 接続先の管理者設定"; Size = new(760, 620); MinimumSize = new(700, 580);
+        Text = "SaruKey — 接続先の管理者設定"; Size = new(820, 790); MinimumSize = new(740, 720);
         StartPosition = FormStartPosition.CenterScreen; Font = new Font("Yu Gothic UI", 10);
-        var table = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new(18), ColumnCount = 2, RowCount = 9 };
-        table.ColumnStyles.Add(new(SizeType.Absolute, 145)); table.ColumnStyles.Add(new(SizeType.Percent, 100));
-        var explanation = new Label { Text = "登録した操作元は、このPCのログイン・ロック・UAC画面を操作できます。\n初回は両PCの指紋を照合してから登録してください。", AutoSize = true, Dock = DockStyle.Fill };
+        var table = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new(18), ColumnCount = 2, RowCount = 11 };
+        table.ColumnStyles.Add(new(SizeType.Absolute, 155)); table.ColumnStyles.Add(new(SizeType.Percent, 100));
+        var explanation = new Label { Text = "操作元と同じ共通キーを設定し、「保存して受信を開始」を選んでください。\n操作元の「接続先を探す」で、このPCを選びます。ホスト名は不要です。\n登録した操作元は、このPCのログイン・ロック・UAC画面も操作できます。", AutoSize = true, Dock = DockStyle.Fill };
         table.Controls.Add(explanation, 0, 0); table.SetColumnSpan(explanation, 2);
         table.Controls.Add(new Label { Text = "このPCの名前", AutoSize = true }, 0, 1); table.Controls.Add(device, 1, 1);
-        table.Controls.Add(new Label { Text = "操作元", AutoSize = true }, 0, 2); table.Controls.Add(host, 1, 2);
-        table.Controls.Add(new Label { Text = "PC番号", AutoSize = true }, 0, 3); table.Controls.Add(slot, 1, 3);
-        table.Controls.Add(sharing, 0, 4); table.SetColumnSpan(sharing, 2);
-        table.Controls.Add(fingerprint, 0, 5); table.SetColumnSpan(fingerprint, 2);
-        table.Controls.Add(peers, 0, 6); table.SetColumnSpan(peers, 2);
+        table.Controls.Add(new Label { Text = "共通キー", AutoSize = true }, 0, 2); table.Controls.Add(sharedKey, 1, 2);
+        table.Controls.Add(new Label { Text = "手動指定（任意）", AutoSize = true }, 0, 3); table.Controls.Add(host, 1, 3);
+        table.Controls.Add(new Label { Text = "手動接続時の番号", AutoSize = true }, 0, 4); table.Controls.Add(slot, 1, 4);
+        table.Controls.Add(sharing, 0, 5); table.SetColumnSpan(sharing, 2);
+        table.Controls.Add(registration, 0, 6); table.SetColumnSpan(registration, 2);
+        table.Controls.Add(fingerprint, 0, 7); table.SetColumnSpan(fingerprint, 2);
+        table.Controls.Add(peers, 0, 8); table.SetColumnSpan(peers, 2);
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true };
-        var save = new Button { Text = "保存して受信を開始", AutoSize = true };
         var forget = new Button { Text = "選択した登録を解除", AutoSize = true };
         var disable = new Button { Text = "受信を無効化（操作元に変更）", AutoSize = true };
-        actions.Controls.AddRange([save, forget, disable]); table.Controls.Add(actions, 0, 7); table.SetColumnSpan(actions, 2);
-        table.Controls.Add(status, 0, 8); table.SetColumnSpan(status, 2);
-        for (var i = 0; i < 9; i++) table.RowStyles.Add(i == 6 ? new(SizeType.Percent, 100) : new(SizeType.Absolute, i is 0 or 5 ? 62 : 42));
+        actions.Controls.AddRange([save, allowRegistration, forget, disable]); table.Controls.Add(actions, 0, 9); table.SetColumnSpan(actions, 2);
+        table.Controls.Add(status, 0, 10); table.SetColumnSpan(status, 2);
+        foreach (var height in new[] { 78, 38, 42, 38, 38, 32, 52, 62 }) table.RowStyles.Add(new(SizeType.Absolute, height));
+        table.RowStyles.Add(new(SizeType.Percent, 100)); table.RowStyles.Add(new(SizeType.AutoSize)); table.RowStyles.Add(new(SizeType.Absolute, 52));
         Controls.Add(table);
         save.Click += async (_, _) => await ConfigureAsync();
+        allowRegistration.Click += async (_, _) =>
+        {
+            try
+            {
+                if (SharedConnectionKey.Normalize(sharedKey.Key) != savedSharedKey)
+                { status.Text = "共通キーを変更した場合は、先に「保存して受信を開始」を選んでください。"; return; }
+                await ChangeAsync(new(ReceiverOperation.AllowSharedKeyPairing));
+            }
+            catch (ArgumentException) { status.Text = "共通キーを確認してください。"; }
+        };
         forget.Click += async (_, _) =>
         {
             if (latest?.Settings is not { } config || peers.SelectedIndex < 0 || peers.SelectedIndex >= config.TrustedDevices.Count) return;
@@ -56,31 +74,44 @@ internal sealed class ReceiverConfigurationForm : Form
         timer.Tick += async (_, _) => await PollAsync();
         Shown += async (_, _) => { await PollAsync(); if (!IsDisposed) timer.Start(); };
         FormClosed += (_, _) => { timer.Stop(); timer.Dispose(); stop.Cancel(); stop.Dispose(); };
+        UpdateRegistration();
     }
 
     private async Task ConfigureAsync()
     {
         if (saving) return;
-        if (string.IsNullOrWhiteSpace(device.Text) || device.Text.Length > 80 || string.IsNullOrWhiteSpace(host.Text) || host.Text.Length > 255)
-        { status.Text = "PC名と操作元を入力してください。"; return; }
+        if (string.IsNullOrWhiteSpace(device.Text) || device.Text.Length > 80 || host.Text.Length > 253)
+        { status.Text = "PC名と手動指定の内容を確認してください。"; return; }
+        string key;
+        try { key = SharedConnectionKey.Normalize(sharedKey.Key); }
+        catch (ArgumentException) { status.Text = "「生成」で作成した共通キーを入力してください（32桁の16進数）。"; return; }
+        if (key.Length == 0 && string.IsNullOrWhiteSpace(host.Text))
+        { status.Text = "自動接続には、操作元と同じ共通キーを設定してください。"; return; }
         var current = latest?.Configured == true ? latest.Settings : null;
         var settings = new AppSettings
         {
             Role = DeviceRole.Client, DeviceName = device.Text.Trim(), ControllerHost = host.Text.Trim(),
-            ClientSlot = (int)slot.Value, ClipboardEnabled = sharing.Checked,
+            ClientSlot = (int)slot.Value, ClipboardEnabled = sharing.Checked, SharedKey = key,
             ControlPort = current?.ControlPort ?? defaults?.ControlPort ?? 47121,
             BulkPort = current?.BulkPort ?? defaults?.BulkPort ?? 47122,
             DiscoveryPort = current?.DiscoveryPort ?? defaults?.DiscoveryPort ?? 47123
         };
-        await ChangeAsync(new(ReceiverOperation.Configure, settings));
+        if (await ChangeAsync(new(ReceiverOperation.Configure, settings))) savedSharedKey = key;
     }
 
-    private async Task ChangeAsync(ReceiverRequest request)
+    private async Task<bool> ChangeAsync(ReceiverRequest request)
     {
-        if (saving) return; saving = true;
-        try { var response = await MainForm.ReceiverRequestAsync(request, stopToken); if (!IsDisposed) status.Text = response.Message; }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or OperationCanceledException or UnauthorizedAccessException) { if (!IsDisposed) status.Text = ex.Message; }
-        finally { saving = false; }
+        if (saving || stopToken.IsCancellationRequested) return false; saving = true; UpdateRegistration();
+        try
+        {
+            var response = await MainForm.ReceiverRequestAsync(request, stopToken);
+            if (!IsDisposed)
+            { status.Text = response.Message; if (response.Status != null) latest = response.Status; }
+            return response.Success;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or OperationCanceledException or UnauthorizedAccessException)
+        { if (!IsDisposed) status.Text = ex.Message; return false; }
+        finally { saving = false; if (!IsDisposed) UpdateRegistration(); }
     }
 
     private async Task PollAsync()
@@ -93,8 +124,12 @@ internal sealed class ReceiverConfigurationForm : Form
             latest = response.Status;
             fingerprint.Text = "このPCの確認用指紋:\n" + latest.Fingerprint;
             if (!initialized && latest.Configured && latest.Settings is { } config)
-            { device.Text = config.DeviceName; host.Text = config.ControllerHost; slot.Value = Math.Clamp(config.ClientSlot, 2, 4); sharing.Checked = config.ClipboardEnabled; }
+            {
+                device.Text = config.DeviceName; host.Text = config.ControllerHost; slot.Value = Math.Clamp(config.ClientSlot, 2, 4);
+                sharing.Checked = config.ClipboardEnabled; sharedKey.Key = config.SharedKey; savedSharedKey = config.SharedKey;
+            }
             initialized = true;
+            UpdateRegistration();
             var names = latest.Settings?.TrustedDevices.Select(d => $"{d.Name}  [{d.Id}]").ToArray() ?? [];
             if (!peers.Items.Cast<string>().SequenceEqual(names)) { peers.Items.Clear(); peers.Items.AddRange(names); }
             foreach (var pending in latest.PendingPairings)
@@ -110,5 +145,21 @@ internal sealed class ReceiverConfigurationForm : Form
         catch (Exception ex) when (ex is IOException or InvalidDataException or OperationCanceledException or UnauthorizedAccessException)
         { if (!IsDisposed) status.Text = "受信サービスを確認できません。インストーラで導入してください。"; }
         finally { polling = false; }
+    }
+
+    private void UpdateRegistration()
+    {
+        save.Enabled = !saving;
+        sharedKey.ReadOnly = saving;
+        allowRegistration.Enabled = !saving && latest is { Configured: true, SharedKeyConfigured: true, Paused: false,
+            State: { Ready: true, SecureDesktop: false } };
+        registration.Text = latest switch
+        {
+            { SharedKeyConfigured: true, State.SecureDesktop: true } => "保護画面中は新しい操作元を登録できません。登録済みのPCだけが接続できます。",
+            { SharedKeyConfigured: true, PairingSecondsRemaining: > 0 } value =>
+                $"新しい操作元の登録待ち：残り {value.PairingSecondsRemaining / 60}:{value.PairingSecondsRemaining % 60:00}（通常デスクトップのみ）\n操作元の「接続先を探す」から、このPCを選んでください。",
+            { SharedKeyConfigured: true } => "新しい操作元を登録するには、通常デスクトップで「登録待ちを開始（5分）」を選びます。\n登録済みのPCは、登録待ちが終わっても再接続できます。",
+            _ => "共通キーを保存すると、通常デスクトップで5分間の登録待ちを開始します。\nキーを使わない従来の手動接続では、両PCで指紋を確認してください。"
+        };
     }
 }

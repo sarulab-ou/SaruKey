@@ -163,6 +163,12 @@ internal static class PipeSecurity
     {
         if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var pid)) throw new Win32Exception(Marshal.GetLastWin32Error());
         if (expectedPid != 0 && pid != expectedPid) throw new UnauthorizedAccessException("Unexpected IPC server process.");
+        if (name is ServicePaths.ReceiverPipe or ServicePaths.ClipboardPipe or ServicePaths.BrokerPipe)
+        {
+            ServiceServerIdentity.Validate(name, pid);
+            ValidateInstalledDirectory();
+            return;
+        }
         using var process = OpenProcess(0x1000, false, pid);
         if (process.IsInvalid || !OpenProcessToken(process, 8, out var token)) throw new UnauthorizedAccessException("Cannot authenticate IPC server.");
         using (token)
@@ -183,9 +189,13 @@ internal static class PipeSecurity
             if (!QueryFullProcessImageName(process, 0, path, ref capacity) ||
                 !string.Equals(path.ToString(), Path.Combine(ServicePaths.InstallDirectory, expectedName), StringComparison.OrdinalIgnoreCase))
                 throw new UnauthorizedAccessException("IPC server is not the installed service component.");
-            for (var dir = new DirectoryInfo(ServicePaths.InstallDirectory); dir != null; dir = dir.Parent)
-                if (dir.Attributes.HasFlag(FileAttributes.ReparsePoint)) throw new UnauthorizedAccessException("IPC server path contains a reparse point.");
+            ValidateInstalledDirectory();
         }
+    }
+    private static void ValidateInstalledDirectory()
+    {
+        for (var dir = new DirectoryInfo(ServicePaths.InstallDirectory); dir != null; dir = dir.Parent)
+            if (dir.Attributes.HasFlag(FileAttributes.ReparsePoint)) throw new UnauthorizedAccessException("IPC server path contains a reparse point.");
     }
     internal static string? ConsoleUserSid(uint session)
     {

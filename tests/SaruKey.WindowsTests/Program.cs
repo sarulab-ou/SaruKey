@@ -90,4 +90,5 @@ using (var controller = new WindowsInputBackend())
     checks++;
 }
 checks += InstalledApplicationTests.Run();
+checks += SettingsStoreTests.Run();
 Console.WriteLine($"PASS: {checks} Windows backend checks (no injected input or clipboard modifications).");

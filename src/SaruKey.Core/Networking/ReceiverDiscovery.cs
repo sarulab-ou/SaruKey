@@ -1,0 +1,238 @@
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text.Json;
+using SaruKey.Core.Services;
+
+namespace SaruKey.Core.Networking;
+
+public sealed record DiscoveredReceiver(string Name, string Host, int Port, string DeviceId, string Fingerprint, bool AlreadyConnected = false);
+
+internal sealed record ReceiverDiscoveryPacket(string Type, string Nonce, string? Id = null, string? Name = null,
+    string? Fingerprint = null, string? Challenge = null, string? ControllerId = null,
+    string? ControllerFingerprint = null, int ControlPort = 0, int BulkPort = 0, int Slot = 0,
+    string? Proof = null, bool Connected = false);
+
+public static partial class DiscoveryService
+{
+    public static async Task<IReadOnlyList<DiscoveredReceiver>> DiscoverReceiversAsync(int port = 47123, CancellationToken cancellationToken = default)
+    {
+        if (port is < 1024 or > 65535) throw new ArgumentOutOfRangeException(nameof(port));
+        using var socket = new UdpClient(AddressFamily.InterNetwork) { EnableBroadcast = true };
+        socket.Client.Bind(new IPEndPoint(IPAddress.Any, 0));
+        string nonce = Guid.NewGuid().ToString("N");
+        byte[] query = JsonSerializer.SerializeToUtf8Bytes(new ReceiverDiscoveryPacket("sarukey-receiver-query-2", nonce));
+        foreach (var address in BroadcastAddresses())
+            try { await socket.SendAsync(query, new IPEndPoint(address, port), cancellationToken).ConfigureAwait(false); }
+            catch (SocketException) { /* A disconnected adapter must not prevent other adapters from working. */ }
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(2));
+        var result = new Dictionary<string, DiscoveredReceiver>();
+        try
+        {
+            while (true)
+            {
+                var packet = await ReceiveReceiverPacketAsync(socket, timeout.Token).ConfigureAwait(false);
+                var response = ParseReceiverPacket(packet.Buffer);
+                if (!ValidAdvertisement(response, nonce)) continue;
+                result[response!.Id!] = new(response.Name!, packet.RemoteEndPoint.Address.ToString(),
+                    packet.RemoteEndPoint.Port, response.Id!, response.Fingerprint!, response.Connected);
+            }
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { }
+        return result.Values.OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    internal static ReceiverDiscoveryPacket? ParseReceiverPacket(byte[] bytes)
+    {
+        if (bytes.Length > 2048) return null;
+        try { return JsonSerializer.Deserialize<ReceiverDiscoveryPacket>(bytes); }
+        catch (JsonException) { return null; }
+    }
+    internal static async Task<UdpReceiveResult> ReceiveReceiverPacketAsync(UdpClient socket, CancellationToken ct)
+    {
+        while (true)
+        {
+            try { return await socket.ReceiveAsync(ct).ConfigureAwait(false); }
+            catch (SocketException e) when (e.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionRefused or
+                SocketError.NetworkDown or SocketError.NetworkReset or SocketError.NetworkUnreachable or SocketError.HostUnreachable)
+            {
+                // Windows reports ICMP errors from a previous UDP response on the next
+                // receive. A departed requester or adapter change must not kill discovery.
+                await Task.Delay(100, ct).ConfigureAwait(false);
+            }
+        }
+    }
+    internal static bool ValidAdvertisement(ReceiverDiscoveryPacket? packet, string nonce) =>
+        packet is { Type: "sarukey-receiver-2" } && packet.Nonce == nonce && Guid.TryParseExact(packet.Id, "N", out _) &&
+        !string.IsNullOrWhiteSpace(packet.Name) && packet.Name.Length <= 128 && !packet.Name.Any(char.IsControl) &&
+        Hex(packet.Fingerprint, 64) && Hex(packet.Challenge, 64);
+    internal static bool Hex(string? value, int length) => value?.Length == length && value.All(char.IsAsciiHexDigit);
+    internal static string InvitationProof(string key, ReceiverDiscoveryPacket packet) => SharedConnectionKey.Mac(key,
+        "SaruKey receiver invitation v2", packet.Nonce, packet.Challenge!, packet.Id!, packet.Fingerprint!,
+        packet.ControllerId!, packet.ControllerFingerprint!, packet.ControlPort.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        packet.BulkPort.ToString(System.Globalization.CultureInfo.InvariantCulture), packet.Slot.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    internal static string AcknowledgementProof(string key, ReceiverDiscoveryPacket packet) => SharedConnectionKey.Mac(key,
+        "SaruKey receiver invitation acknowledgement v2", InvitationProof(key, packet));
+
+    private static IEnumerable<IPAddress> BroadcastAddresses()
+    {
+        var result = new HashSet<IPAddress> { IPAddress.Broadcast, IPAddress.Loopback };
+        try
+        {
+            foreach (var adapter in NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus == OperationalStatus.Up))
+            foreach (var address in adapter.GetIPProperties().UnicastAddresses.Where(a => a.Address.AddressFamily == AddressFamily.InterNetwork))
+            {
+                var ip = address.Address.GetAddressBytes(); var mask = address.IPv4Mask.GetAddressBytes();
+                if (ip.Length == 4 && mask.Length == 4)
+                    result.Add(new IPAddress(ip.Zip(mask, (a, m) => (byte)(a | ~m)).ToArray()));
+            }
+        }
+        catch (NetworkInformationException) { }
+        return result;
+    }
+}
+
+public sealed partial class PeerTransport
+{
+    private string _sharedKey = "";
+    private readonly System.Threading.Channels.Channel<InvitedController> _invitations = System.Threading.Channels.Channel.CreateBounded<InvitedController>(1);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, ExpectedReceiver> _expectedReceivers = new();
+    private sealed record InvitedController(string Host, int ControlPort, int BulkPort, string Id, string Fingerprint, int Slot);
+    private sealed record ExpectedReceiver(string Fingerprint, int Slot, long Expires,
+        TaskCompletionSource<bool> Connected);
+    private sealed record DiscoveryChallenge(string Nonce, IPAddress Source, long Issued);
+
+    private void StartReceiverDiscovery(CancellationToken ct)
+    {
+        _discovery = new UdpClient(new IPEndPoint(IPAddress.Any, _settings.DiscoveryPort));
+        Track(RespondAsReceiverAsync(_discovery, ct));
+        Status("操作元からの検索・接続を待っています。ホスト名の指定は不要です。");
+    }
+    private async Task RespondAsReceiverAsync(UdpClient socket, CancellationToken ct)
+    {
+        var challenges = new Dictionary<string, DiscoveryChallenge>();
+        long window = Environment.TickCount64; int queries = 0;
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                var datagram = await DiscoveryService.ReceiveReceiverPacketAsync(socket, ct).ConfigureAwait(false);
+                var packet = DiscoveryService.ParseReceiverPacket(datagram.Buffer);
+                if (packet is null || !Guid.TryParseExact(packet.Nonce, "N", out _)) continue;
+                long now = Environment.TickCount64;
+                if (now - window > 1000) { window = now; queries = 0; }
+                if (++queries > 64) continue;
+                foreach (var expired in challenges.Where(x => now - x.Value.Issued > 30_000).Select(x => x.Key).ToArray()) challenges.Remove(expired);
+                if (packet.Type == "sarukey-receiver-query-2")
+                {
+                    if (challenges.Count >= 128) continue;
+                    string challenge = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+                    challenges[challenge] = new(packet.Nonce, datagram.RemoteEndPoint.Address, now);
+                    var response = new ReceiverDiscoveryPacket("sarukey-receiver-2", packet.Nonce, _settings.DeviceId,
+                        _settings.DeviceName, LocalFingerprint, challenge, Connected: !_connections.IsEmpty);
+                    try { await socket.SendAsync(JsonSerializer.SerializeToUtf8Bytes(response), datagram.RemoteEndPoint, ct).ConfigureAwait(false); }
+                    catch (SocketException) { /* The requester may have left while the response was prepared. */ }
+                }
+                else if (packet.Type == "sarukey-invite-2" && packet.Id == _settings.DeviceId &&
+                    packet.Fingerprint == LocalFingerprint && Guid.TryParseExact(packet.ControllerId, "N", out _) &&
+                    DiscoveryService.Hex(packet.ControllerFingerprint, 64) && packet.ControlPort is >= 1024 and <= 65535 &&
+                    packet.BulkPort is >= 1024 and <= 65535 && packet.ControlPort != packet.BulkPort && packet.Slot is >= 2 and <= 4 &&
+                    packet.Challenge is not null && challenges.TryGetValue(packet.Challenge, out var challenge) &&
+                    challenge.Nonce == packet.Nonce && challenge.Source.Equals(datagram.RemoteEndPoint.Address) &&
+                    SharedConnectionKey.Matches(DiscoveryService.InvitationProof(_sharedKey, packet), packet.Proof))
+                {
+                    // One-use, source-bound challenge. Never accept a callback host from the packet.
+                    challenges.Remove(packet.Challenge);
+                    if (!_connections.IsEmpty) continue;
+                    TrustedDevice? known;
+                    lock (_settingsLock) known = _settings.TrustedDevices.FirstOrDefault(x => x.Id == packet.ControllerId);
+                    if (known is not null && !WireProtocol.SameFingerprint(known.Fingerprint, packet.ControllerFingerprint!)) continue;
+                    if (!_invitations.Writer.TryWrite(new(datagram.RemoteEndPoint.Address.ToString(), packet.ControlPort,
+                        packet.BulkPort, packet.ControllerId!, packet.ControllerFingerprint!, packet.Slot))) continue;
+                    var ack = packet with { Type = "sarukey-invited-2", Proof = DiscoveryService.AcknowledgementProof(_sharedKey, packet) };
+                    try { await socket.SendAsync(JsonSerializer.SerializeToUtf8Bytes(ack), datagram.RemoteEndPoint, ct).ConfigureAwait(false); }
+                    catch (SocketException) { }
+                }
+            }
+        }
+        catch (Exception e) when (ct.IsCancellationRequested && e is OperationCanceledException or SocketException or ObjectDisposedException) { }
+    }
+
+    public async Task<RemoteCommandResult> ConnectDiscoveredReceiverAsync(DiscoveredReceiver receiver, int requestedSlot, CancellationToken cancellationToken = default)
+    {
+        if (_settings.Role != DeviceRole.Controller || _stop is null || _stop.IsCancellationRequested) return new(false, "操作元の接続を開始してください。");
+        if (_sharedKey.Length == 0) return new(false, "両PCに同じ共通キーを設定してください。");
+        if (requestedSlot is < 2 or > 4 || !IPAddress.TryParse(receiver.Host, out var address) ||
+            address.AddressFamily != AddressFamily.InterNetwork || receiver.Port is < 1024 or > 65535 ||
+            !Guid.TryParseExact(receiver.DeviceId, "N", out _) || !DiscoveryService.Hex(receiver.Fingerprint, 64))
+            return new(false, "検索結果が無効です。検索し直してください。");
+        lock (_settingsLock)
+        {
+            var known = _settings.TrustedDevices.FirstOrDefault(x => x.Id == receiver.DeviceId);
+            if (known is not null && !WireProtocol.SameFingerprint(known.Fingerprint, receiver.Fingerprint))
+                return new(false, "接続先の証明書が変更されています。以前の登録を確認してください。");
+            if (_settings.SlotAssignments.TryGetValue(receiver.DeviceId, out var saved)) requestedSlot = saved;
+            if (_settings.SlotAssignments.Any(x => x.Key != receiver.DeviceId && x.Value == requestedSlot))
+                return new(false, $"PC {requestedSlot} は割り当て済みです。別の番号を選択してください。");
+        }
+        if (_connections.ContainsKey(receiver.DeviceId)) return new(true, "既に接続しています。");
+        var permit = new ExpectedReceiver(receiver.Fingerprint, requestedSlot, Environment.TickCount64 + 30_000, new(TaskCreationOptions.RunContinuationsAsynchronously));
+        if (!_expectedReceivers.TryAdd(receiver.DeviceId, permit)) return new(false, "このPCへの接続を処理中です。");
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stop.Token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(20));
+        try
+        {
+            using var socket = new UdpClient(AddressFamily.InterNetwork);
+            socket.Connect(new IPEndPoint(address, receiver.Port));
+            var nonce = Guid.NewGuid().ToString("N");
+            await socket.SendAsync(JsonSerializer.SerializeToUtf8Bytes(new ReceiverDiscoveryPacket("sarukey-receiver-query-2", nonce)), timeout.Token).ConfigureAwait(false);
+            using var discoveryTimeout = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
+            discoveryTimeout.CancelAfter(TimeSpan.FromSeconds(3));
+            ReceiverDiscoveryPacket? advertisement;
+            do { advertisement = DiscoveryService.ParseReceiverPacket((await DiscoveryService.ReceiveReceiverPacketAsync(socket, discoveryTimeout.Token).ConfigureAwait(false)).Buffer); }
+            while (!DiscoveryService.ValidAdvertisement(advertisement, nonce));
+            if (advertisement!.Id != receiver.DeviceId || !WireProtocol.SameFingerprint(advertisement.Fingerprint!, receiver.Fingerprint))
+                return new(false, "検索後に接続先の識別情報が変わりました。検索し直してください。");
+            var invitation = advertisement with { Type = "sarukey-invite-2", ControllerId = _settings.DeviceId,
+                ControllerFingerprint = LocalFingerprint, ControlPort = _settings.ControlPort, BulkPort = _settings.BulkPort, Slot = requestedSlot };
+            invitation = invitation with { Proof = DiscoveryService.InvitationProof(_sharedKey, invitation) };
+            await socket.SendAsync(JsonSerializer.SerializeToUtf8Bytes(invitation), timeout.Token).ConfigureAwait(false);
+            ReceiverDiscoveryPacket? ack;
+            do { ack = DiscoveryService.ParseReceiverPacket((await DiscoveryService.ReceiveReceiverPacketAsync(socket, discoveryTimeout.Token).ConfigureAwait(false)).Buffer); }
+            while (ack is null || ack.Type != "sarukey-invited-2" || ack.Nonce != nonce || ack.Challenge != invitation.Challenge ||
+                !SharedConnectionKey.Matches(DiscoveryService.AcknowledgementProof(_sharedKey, invitation), ack.Proof));
+            await permit.Connected.Task.WaitAsync(timeout.Token).ConfigureAwait(false);
+            return new(true, $"{receiver.Name} にPC {requestedSlot}として接続しました。");
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { return new(false, "接続できません。共通キーと、接続先の登録受付・ネットワークを確認してください。"); }
+        catch (Exception e) when (e is SocketException or IOException) { return new(false, "接続先に到達できません。再検索してください。"); }
+        finally { ((ICollection<KeyValuePair<string, ExpectedReceiver>>)_expectedReceivers).Remove(new(receiver.DeviceId, permit)); }
+    }
+
+    private async Task DiscoverKnownReceiversAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                TrustedDevice[] known; Dictionary<string, int> slots;
+                lock (_settingsLock) { known = _settings.TrustedDevices.ToArray(); slots = new(_settings.SlotAssignments); }
+                if (known.Any(x => !_connections.ContainsKey(x.Id)))
+                {
+                    try
+                    {
+                        var found = await DiscoveryService.DiscoverReceiversAsync(_settings.DiscoveryPort, ct).ConfigureAwait(false);
+                        await Task.WhenAll(found.Where(x => !x.AlreadyConnected && !_connections.ContainsKey(x.DeviceId) &&
+                            known.Any(k => k.Id == x.DeviceId && WireProtocol.SameFingerprint(k.Fingerprint, x.Fingerprint)) && slots.ContainsKey(x.DeviceId))
+                            .Select(x => ConnectDiscoveredReceiverAsync(x, slots[x.DeviceId], ct))).ConfigureAwait(false);
+                    }
+                    catch (SocketException) { Status("ネットワークの準備を待ち、登録済みPCを再検索します。"); }
+                }
+                await Task.Delay(5000, ct).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+    }
+}

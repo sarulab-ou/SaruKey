@@ -13,13 +13,17 @@ internal sealed partial class MainForm
     private Task? receiverMonitor, receiverClipboardMonitor;
     private volatile ReceiverStatus? receiverStatus;
     private long receiverClipboardVersion, receiverPublishSequence, receiverClipboardEpoch, receiverClipboardGeneration;
-    private bool receiverHadConfiguration;
+    private bool receiverHadConfiguration, receiverConfigurationOpen;
 
     internal static Task<ReceiverResponse> ReceiverRequestAsync(ReceiverRequest request, CancellationToken ct = default) =>
         LocalPipeClient.RequestAsync<ReceiverRequest, ReceiverResponse>(ServicePaths.ReceiverPipe, request, ct, 1_048_576);
 
     private async Task ConfigureReceiverAsync()
     {
+        if (receiverConfigurationOpen)
+        { Log("接続先の管理者設定は既に開いています。設定後にそのウィンドウを閉じてください。"); return; }
+        if (exiting || IsDisposed) return;
+        receiverConfigurationOpen = true;
         try
         {
             var startInfo = new ProcessStartInfo(Environment.ProcessPath ?? throw new InvalidOperationException("実行ファイルが不明です。"))
@@ -29,24 +33,34 @@ internal sealed partial class MainForm
             startInfo.ArgumentList.Add(new ReceiverConfigurationDefaults(deviceName.Text, host.Text,
                 Math.Clamp(slot.SelectedIndex + 2, 2, 4), clipboardEnabled.Checked,
                 settings.ControlPort, settings.BulkPort, settings.DiscoveryPort).Encode());
-            using var administrator = Process.Start(startInfo);
+            using var administrator = Process.Start(startInfo) ?? throw new IOException("管理者設定を起動できませんでした。");
+            await administrator.WaitForExitAsync();
+            if (exiting || IsDisposed) return;
+            if (session != null)
+            { Log("管理者設定を閉じました。操作元としての接続を継続しています。"); return; }
+            await TryAttachConfiguredReceiverAsync(reportUnconfigured: true);
         }
         catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223) { Log("管理者設定をキャンセルしました。"); }
         catch (Exception ex) { Log("サービス設定を開けません: " + ex.Message); }
-        await Task.CompletedTask;
+        finally { receiverConfigurationOpen = false; }
     }
 
-    private async Task TryAttachConfiguredReceiverAsync()
+    private async Task TryAttachConfiguredReceiverAsync(bool reportUnconfigured = false)
     {
+        if (session != null || receiverSession != null || exiting || IsDisposed) return;
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
             var response = await ReceiverRequestAsync(new(ReceiverOperation.Query), timeout.Token);
-            if (response.Status?.Configured == true)
+            // A controller may have started while the service query was pending.
+            if (session != null || receiverSession != null || exiting || IsDisposed) return;
+            if (response.Success && response.Status is { Configured: true, Settings: not null })
             {
                 ApplyReceiverSettings(response.Status);
                 await AttachReceiverAsync();
             }
+            else if (reportUnconfigured)
+                Log("受信サービスは未設定または無効です。受信する場合は管理者設定で「保存して受信を開始」を選んでください。");
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or OperationCanceledException or UnauthorizedAccessException)
         { if (settings.Role == DeviceRole.Client) Log("受信サービスを確認できません。v0.2.0のインストーラで導入してください。"); }
@@ -67,7 +81,8 @@ internal sealed partial class MainForm
 
     private async Task AttachReceiverAsync()
     {
-        if (receiverSession != null) return;
+        if (receiverSession != null || session != null || exiting || IsDisposed || receiverStatus?.Configured != true) return;
+        receiverHadConfiguration = true;
         receiverSession = new();
         receiverClipboardVersion = 0; receiverClipboardEpoch = 0;
         Interlocked.Increment(ref receiverClipboardGeneration);

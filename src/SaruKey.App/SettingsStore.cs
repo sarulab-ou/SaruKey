@@ -2,6 +2,7 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text.Json;
 using SaruKey.Core;
+using SaruKey.Core.Networking;
 
 namespace SaruKey.App;
 
@@ -28,7 +29,7 @@ internal sealed class SettingsStore
     {
         lock (gate)
         {
-            if (!File.Exists(FilePath)) return new();
+            if (!File.Exists(FilePath)) return new() { SharedKey = SharedConnectionKey.Generate() };
             try
             {
                 var settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath)) ?? throw new JsonException();
@@ -38,6 +39,14 @@ internal sealed class SettingsStore
                     settings.ControlPort == settings.BulkPort || !Enum.IsDefined(settings.Role) || !Enum.IsDefined(settings.Layout))
                     throw new JsonException("設定値が範囲外です。");
                 settings.TrustedDevices ??= []; settings.SlotAssignments ??= [];
+                if (settings.TrustedDevices.Any(d => d is null || !Guid.TryParseExact(d.Id, "N", out _) ||
+                        d.Fingerprint?.Length != 64 || !d.Fingerprint.All(char.IsAsciiHexDigit)) ||
+                    settings.TrustedDevices.Select(d => d.Id).Distinct().Count() != settings.TrustedDevices.Count ||
+                    settings.SlotAssignments.Any(p => p.Value is < 2 or > 4 || !settings.TrustedDevices.Any(d => d.Id == p.Key)) ||
+                    settings.SlotAssignments.Values.Distinct().Count() != settings.SlotAssignments.Count)
+                    throw new JsonException("登録端末またはPC番号の設定が不正です。");
+                try { settings.SharedKey = SharedConnectionKey.Normalize(settings.SharedKey); }
+                catch (ArgumentException e) { throw new JsonException("共通キーの設定が不正です。", e); }
                 return settings;
             }
             catch (JsonException e) { throw new InvalidDataException($"設定ファイルを読み込めません。修正または退避してください: {FilePath}", e); }

@@ -33,6 +33,7 @@ public sealed class AppSettings
     public string DeviceName { get; set; } = Environment.MachineName;
     public DeviceRole Role { get; set; } = DeviceRole.Controller;
     public string ControllerHost { get; set; } = "";
+    public string SharedKey { get; set; } = "";
     public int ClientSlot { get; set; } = 2;
     public int ControlPort { get; set; } = 47121;
     public int BulkPort { get; set; } = 47122;
@@ -64,7 +65,7 @@ public interface IClipboardBackend : IDisposable
     Task SetAsync(ClipboardContent content, CancellationToken cancellationToken = default);
 }
 
-public sealed record PairingRequest(string DeviceId, string Name, string Fingerprint, CancellationToken CancellationToken = default);
+public sealed record PairingRequest(string DeviceId, string Name, string Fingerprint, CancellationToken CancellationToken = default, bool SharedKeyVerified = false);
 public sealed record TransferProgress(string Name, long Completed, long Total);
 
 public interface IPeerTransport : IAsyncDisposable
