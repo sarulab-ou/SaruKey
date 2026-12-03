@@ -125,6 +125,7 @@ try
     Check(configured.ControllerHost == "" && configured.SharedKey == "00112233445566778899AABBCCDDEEFF" && configured.TrustedDevices.Single().Id == "preserved",
         "hostless configuration normalizes the common key without replacing identity or trust");
     keySettings.SharedKey = "Study123";
+    keySettings.UseSignedTcp = true;
     configured = ReceiverSettingsStore.ApplyConfiguration(original, keySettings);
     Check(configured.SharedKey == "Study123" && configured.DeviceId == original.DeviceId && configured.TrustedDevices.Single().Id == "preserved",
         "self-chosen short key preserves case, receiver identity and trust");
@@ -137,6 +138,8 @@ try
         "normal user cannot open a common-key enrollment window");
     Check((await host.HandleRequestAsync(admin, new(ReceiverOperation.Configure, keySettings), default)).Success,
         "administrator can configure a receiver without any host address");
+    Check(host.GetStatus().Settings!.UseSignedTcp && new ReceiverSettingsStore(directory).Load().UseSignedTcp,
+        "administrator applies and persists the explicit signed TCP setting");
     network = transports.Last();
     PairingRequest KeyRequest() => new(Guid.NewGuid().ToString("N"), "same-key controller", "AB", default, SharedKeyVerified: true);
     Check(host.GetStatus().SharedKeyConfigured && host.GetStatus().Settings!.SharedKey == "" && host.GetStatus().PairingSecondsRemaining == 300,

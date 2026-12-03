@@ -34,6 +34,7 @@ public sealed class AppSettings
     public DeviceRole Role { get; set; } = DeviceRole.Controller;
     public string ControllerHost { get; set; } = "";
     public string SharedKey { get; set; } = "";
+    public bool UseSignedTcp { get; set; }
     public int ClientSlot { get; set; } = 2;
     public int ControlPort { get; set; } = 47121;
     public int BulkPort { get; set; } = 47122;

@@ -39,6 +39,7 @@ internal static class SharedDiscoveryTests
         var ct = run.Token;
         try
         {
+            await SignedTcpTests.RunAsync(root, desktop, Check, ct);
             await DirectReceiverTests.RunAsync(root, desktop, Check, ct);
             await DiscoveryBindRecoveryAsync(root, key, desktop, Check, ct);
             await using var receiver = new PeerTransport(Path.Combine(root, "receiver"));
@@ -59,6 +60,7 @@ internal static class SharedDiscoveryTests
             controller.StatusChanged += message => { lock (statuses) statuses.Add(message); };
             await controller.StartAsync(controllerSettings, desktop, ct);
             var connected = await controller.ConnectDiscoveredReceiverAsync(selected, 2, ct);
+            if (connected.Success) await Until(() => receiver.Peers.Count == 1, ct);
             Check(connected.Success && controller.Peers.Count == 1 && receiver.Peers.Count == 1, "controller-selected invitation establishes hostless mutual TLS");
             Check(enrollmentChecks >= 2, "receiver enrollment rechecked before pin persistence");
             Check(controllerSettings.TrustedDevices.Count == 1 && clientSettings.TrustedDevices.Count == 1 &&
@@ -79,7 +81,9 @@ internal static class SharedDiscoveryTests
             var secondTarget = (await DiscoveryService.DiscoverReceiversAsync(occupied.DiscoveryPort, ct)).Single(x => x.DeviceId == occupied.DeviceId);
             var refusedSlot = await controller.ConnectDiscoveredReceiverAsync(secondTarget, 2, ct);
             Check(!refusedSlot.Success && occupied.TrustedDevices.Count == 0, "occupied slot rejected without silently reassigning existing device");
-            Check((await controller.ConnectDiscoveredReceiverAsync(secondTarget, 3, ct)).Success && occupied.ClientSlot == 3,
+            var secondConnection = await controller.ConnectDiscoveredReceiverAsync(secondTarget, 3, ct);
+            if (secondConnection.Success) await Until(() => occupied.ClientSlot == 3 && second.Peers.Count == 1, ct);
+            Check(secondConnection.Success && occupied.ClientSlot == 3,
                 "controller assigns selected free slot despite receiver default slot2");
 
             await using var wrongController = new PeerTransport(Path.Combine(root, "wrong"));
@@ -127,7 +131,9 @@ internal static class SharedDiscoveryTests
         await client.StartAsync(clientSettings, desktop, ct);
         await server.StartAsync(serverSettings, desktop, ct);
         var selected = (await DiscoveryService.DiscoverReceiversAsync(port, ct)).Single(x => x.DeviceId == clientSettings.DeviceId);
-        check((await server.ConnectDiscoveredReceiverAsync(selected, 2, ct)).Success && client.Peers.Count == 1,
+        var connected = await server.ConnectDiscoveredReceiverAsync(selected, 2, ct);
+        if (connected.Success) await Until(() => client.Peers.Count == 1, ct);
+        check(connected.Success && client.Peers.Count == 1,
             "existing formatted hexadecimal key still establishes discovered mutual TLS");
         await client.StopAsync();
         await Until(() => server.Peers.Count == 0, ct);

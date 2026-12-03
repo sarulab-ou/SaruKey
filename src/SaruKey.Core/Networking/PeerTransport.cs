@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Security;
@@ -275,7 +276,8 @@ public sealed partial class PeerTransport : IPeerTransport
                 if (_connections.ContainsKey(hello.Id!)) throw new IOException("This device is already connected.");
                 slot = AssignSlot(hello.Id!, hello.Slot);
                 connection = new Connection(new(hello.Id!, hello.Name!, slot, hello.Desktop!), authenticated.Fingerprint,
-                    Convert.ToHexString(RandomNumberGenerator.GetBytes(32)), tcp, stream, ct) { SharingEnabled = hello.ClipboardEnabled, State = hello.State! };
+                    Convert.ToHexString(RandomNumberGenerator.GetBytes(32)), tcp, stream, ct)
+                    { SharingEnabled = hello.ClipboardEnabled, State = hello.State! };
                 if (!_connections.TryAdd(hello.Id!, connection)) throw new IOException("Duplicate device connection.");
             }
             await WireProtocol.WriteAsync(stream, new() { Type = "ready", Slot = slot, Session = connection.Session }, timeout.Token).ConfigureAwait(false);
@@ -334,8 +336,8 @@ public sealed partial class PeerTransport : IPeerTransport
                 stage = "操作元へのTCP接続";
                 ReportReceiverDiagnostic("tcp-start", $"操作元へのTCP接続を開始します。{(automatic ? endpoint.Host + ":" : "ポート ")}{endpoint.ControlPort}。");
                 await tcp.ConnectAsync(endpoint.Host, endpoint.ControlPort, timeout.Token).ConfigureAwait(false);
-                stage = "TLS・端末認証";
-                ReportReceiverDiagnostic("auth-start", "TCP接続が成立しました。TLS・端末認証を開始します。");
+                stage = _settings.UseSignedTcp ? "平文TCPの端末認証" : "TLS・端末認証";
+                ReportReceiverDiagnostic("auth-start", $"TCP接続が成立しました。{stage}を開始します。");
                 var authenticated = await AuthenticateAsync(tcp, false, "control", null, timeout.Token, endpoint).ConfigureAwait(false);
                 stage = "操作元からのPC番号割り当て";
                 var ready = await WireProtocol.ReadAsync(authenticated.Stream, timeout.Token).ConfigureAwait(false);
@@ -351,7 +353,8 @@ public sealed partial class PeerTransport : IPeerTransport
                 SafeInvoke(PeerConnected, info);
                 SafeInvoke(PeerStateChanged, info.Id, connection.State);
                 Status($"{info.Name} にPC {ready.Slot} として接続しました。");
-                ReportReceiverDiagnostic("connected", $"認証が完了し、PC {ready.Slot} として接続しました。");
+                ReportReceiverDiagnostic("connected", $"認証が完了し、PC {ready.Slot} として接続しました。" +
+                    (_settings.UseSignedTcp ? "平文TCPで通信しています。" : ""));
                 stage = "接続の維持";
                 Track(OpenBulkClientAsync(connection, ct));
                 await RunConnectionAsync(connection).ConfigureAwait(false);
@@ -361,7 +364,9 @@ public sealed partial class PeerTransport : IPeerTransport
                 _authenticationFailed = !automatic;
                 if (!ct.IsCancellationRequested)
                 {
-                    ReportReceiverDiagnostic("auth-error", $"{stage}に失敗しました。両PCの共通キーと端末登録を確認してください。");
+                    ReportReceiverDiagnostic("auth-error", e.GetBaseException() is Win32Exception { NativeErrorCode: unchecked((int)0x8009030E) }
+                        ? "Windowsが受信側のTLS証明書を利用できませんでした (0x8009030E)。"
+                        : $"{stage}に失敗しました。両PCの共通キーと端末登録を確認してください。");
                     Status($"認証を中止しました: {e.GetBaseException().Message} 接続を再開するには、設定を確認して再度接続してください。");
                 }
             }
@@ -436,10 +441,34 @@ public sealed partial class PeerTransport : IPeerTransport
         }
     }
 
-    private sealed record AuthenticatedPeer(SslStream Stream, WireMessage Hello, string Fingerprint);
+    private sealed record AuthenticatedPeer(Stream Stream, WireMessage Hello, string Fingerprint);
 
     private async Task<AuthenticatedPeer> AuthenticateAsync(TcpClient tcp, bool server, string channel,
         string? session, CancellationToken ct, InvitedController? endpoint = null)
+    {
+        var (stream, fingerprint) = _settings.UseSignedTcp
+            ? await OpenSignedTcpAsync(tcp, server, channel, ct).ConfigureAwait(false)
+            : await OpenTlsAsync(tcp, server, ct).ConfigureAwait(false);
+        try
+        {
+            var hello = await AuthenticatePeerAsync(stream, fingerprint, server, channel, session, ct, endpoint).ConfigureAwait(false);
+            return new(stream, hello, fingerprint);
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
+    }
+
+    private async Task<(Stream Stream, string Fingerprint)> OpenSignedTcpAsync(
+        TcpClient tcp, bool server, string channel, CancellationToken ct)
+    {
+        var (stream, fingerprint) = await SignedTcpStream.AuthenticateAsync(tcp.GetStream(), _certificate, server, channel, ct).ConfigureAwait(false);
+        return (stream, fingerprint);
+    }
+
+    private async Task<(Stream Stream, string Fingerprint)> OpenTlsAsync(TcpClient tcp, bool server, CancellationToken ct)
     {
         string? fingerprint = null;
         var stream = new SslStream(tcp.GetStream(), false, (_, certificate, _, _) =>
@@ -451,23 +480,37 @@ public sealed partial class PeerTransport : IPeerTransport
             // No application data or input is accepted until that check has completed.
             return remote.NotAfter.ToUniversalTime() > DateTime.UtcNow && remote.NotBefore.ToUniversalTime() <= DateTime.UtcNow;
         });
-        if (server)
-            await stream.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
-            {
-                ServerCertificate = _certificate, ClientCertificateRequired = true,
-                EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
-                CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
-                AllowRenegotiation = false
-            }, ct).ConfigureAwait(false);
-        else
-            await stream.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
-            {
-                TargetHost = "SaruKey", ClientCertificates = new X509CertificateCollection { _certificate },
-                EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
-                CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
-                AllowRenegotiation = false
-            }, ct).ConfigureAwait(false);
-        if (fingerprint is null) throw new AuthenticationException("Peer did not provide a certificate.");
+        try
+        {
+            if (server)
+                await stream.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+                {
+                    ServerCertificate = _certificate, ClientCertificateRequired = true,
+                    EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
+                    CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
+                    AllowRenegotiation = false
+                }, ct).ConfigureAwait(false);
+            else
+                await stream.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+                {
+                    TargetHost = "SaruKey", ClientCertificates = new X509CertificateCollection { _certificate },
+                    EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
+                    CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
+                    AllowRenegotiation = false
+                }, ct).ConfigureAwait(false);
+            if (fingerprint is null) throw new AuthenticationException("Peer did not provide a certificate.");
+            return (stream, fingerprint);
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
+    }
+
+    private async Task<WireMessage> AuthenticatePeerAsync(Stream stream, string fingerprint, bool server,
+        string channel, string? session, CancellationToken ct, InvitedController? endpoint)
+    {
         var localHello = new WireMessage
         {
             Type = "hello", Id = _settings.DeviceId, Name = _settings.DeviceName, Channel = channel,
@@ -577,7 +620,7 @@ public sealed partial class PeerTransport : IPeerTransport
             decisionCancellation.Cancel();
             if (pairingLockHeld) _pairingOrder.Release();
         }
-        return new(stream, hello, fingerprint);
+        return hello;
     }
 
     private async Task RunConnectionAsync(Connection connection)
@@ -761,14 +804,14 @@ public sealed partial class PeerTransport : IPeerTransport
     {
         private readonly CancellationTokenSource _abort;
         private int _aborted;
-        internal Connection(DeviceInfo info, string fingerprint, string session, TcpClient tcp, SslStream stream, CancellationToken ct)
+        internal Connection(DeviceInfo info, string fingerprint, string session, TcpClient tcp, Stream stream, CancellationToken ct)
         { Info = info; Fingerprint = fingerprint; Session = session; Tcp = tcp; Stream = stream; _abort = CancellationTokenSource.CreateLinkedTokenSource(ct); }
         internal DeviceInfo Info { get; set; }
         internal ReceiverState State = ReceiverState.Unavailable();
         internal string Fingerprint { get; }
         internal string Session { get; }
         internal TcpClient Tcp { get; }
-        internal SslStream Stream { get; }
+        internal Stream Stream { get; }
         internal CancellationToken Token => _abort.Token;
         internal long LastReceived = Stopwatch.GetTimestamp();
         internal BulkChannel? Bulk;
@@ -819,10 +862,10 @@ public sealed partial class PeerTransport : IPeerTransport
         }
     }
 
-    private sealed class BulkChannel(TcpClient tcp, SslStream stream)
+    private sealed class BulkChannel(TcpClient tcp, Stream stream)
     {
         internal TcpClient Tcp { get; } = tcp;
-        internal SslStream Stream { get; } = stream;
+        internal Stream Stream { get; } = stream;
         internal SemaphoreSlim WriteLock { get; } = new(1, 1);
     }
 }

@@ -24,6 +24,7 @@ internal sealed partial class MainForm : Form
     private readonly ComboBox layout = new() { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
     private readonly CheckBox clipboardEnabled = new() { Text = "クリップボード・ファイル共有を有効にする", AutoSize = true };
     private readonly CheckBox autoStart = new() { Text = "Windowsへのログイン時に起動する", AutoSize = true };
+    private readonly CheckBox signedTcp = new() { Text = "平文TCP（暗号化なし・両PCで有効にする）", AutoSize = true };
     private readonly Button start = new() { Text = "接続を開始", AutoSize = true };
     private readonly Button discover = new() { Text = "LAN内を探す", AutoSize = true };
     private readonly Button connectByAddress = new() { Text = "IPアドレスで接続…", AutoSize = true };
@@ -89,8 +90,8 @@ internal sealed partial class MainForm : Form
         for (int i = 1; i <= 4; i++) body.RowStyles.Add(new(SizeType.Absolute, 40));
         AddRow(body, 5, "共通キー", sharedKey); body.RowStyles.Add(new(SizeType.Absolute, 40));
         var options = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, FlowDirection = FlowDirection.TopDown };
-        options.Controls.AddRange([clipboardEnabled, autoStart]);
-        body.Controls.Add(options, 0, 6); body.SetColumnSpan(options, 2); body.RowStyles.Add(new(SizeType.Absolute, 66));
+        options.Controls.AddRange([clipboardEnabled, autoStart, signedTcp]);
+        body.Controls.Add(options, 0, 6); body.SetColumnSpan(options, 2); body.RowStyles.Add(new(SizeType.Absolute, 96));
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true };
         actions.Controls.AddRange([start, discover, connectByAddress, pause, sendFile]); body.Controls.Add(actions, 0, 7); body.SetColumnSpan(actions, 2); body.RowStyles.Add(new(SizeType.Absolute, 45));
         body.Controls.Add(computers, 0, 8); body.SetColumnSpan(computers, 2); body.RowStyles.Add(new(SizeType.Absolute, 88));
@@ -104,6 +105,7 @@ internal sealed partial class MainForm : Form
         deviceName.Text = settings.DeviceName; role.SelectedIndex = (int)settings.Role; slot.SelectedIndex = settings.ClientSlot - 2;
         host.Text = settings.ControllerHost; layout.SelectedIndex = (int)settings.Layout; clipboardEnabled.Checked = settings.ClipboardEnabled; autoStart.Checked = settings.AutoStart;
         sharedKey.Key = settings.SharedKey;
+        signedTcp.Checked = settings.UseSignedTcp;
         role.SelectedIndexChanged += (_, _) => UpdateControls();
         start.Click += async (_, _) => { if (receiverSession != null) await SetReceiverPausedAsync(true); else if (session == null) await StartAsync(); else await StopAsync(); };
         pause.Click += (_, _) => TogglePause();
@@ -159,6 +161,7 @@ internal sealed partial class MainForm : Form
         layout.Enabled = stopped && role.SelectedIndex == 0;
         sharedKey.Enabled = receiverSession == null && role.SelectedIndex == 0;
         sharedKey.ReadOnly = !stopped;
+        signedTcp.Enabled = stopped && role.SelectedIndex == 0;
         discover.Text = role.SelectedIndex == 0 ? "接続先を探す…" : "操作元を探す（従来方式）…";
         discover.Enabled = !discovering && !busy && !paused && receiverSession == null && (role.SelectedIndex == 0 || stopped);
         connectByAddress.Enabled = !discovering && !busy && !paused && receiverSession == null && role.SelectedIndex == 0;
@@ -172,7 +175,11 @@ internal sealed partial class MainForm : Form
     {
         if (string.IsNullOrWhiteSpace(deviceName.Text) || deviceName.Text.Length > 80) throw new InvalidOperationException("PC名は1〜80文字で入力してください。");
         settings.DeviceName = deviceName.Text.Trim(); settings.Role = (DeviceRole)role.SelectedIndex;
-        if (settings.Role == DeviceRole.Controller) settings.SharedKey = SharedConnectionKey.Normalize(sharedKey.Key);
+        if (settings.Role == DeviceRole.Controller)
+        {
+            settings.SharedKey = SharedConnectionKey.Normalize(sharedKey.Key);
+            settings.UseSignedTcp = signedTcp.Checked;
+        }
         settings.ClientSlot = slot.SelectedIndex + 2; settings.ControllerHost = host.Text.Trim();
         settings.Layout = (LayoutKind)layout.SelectedIndex; settings.ClipboardEnabled = clipboardEnabled.Checked; settings.AutoStart = autoStart.Checked;
         store.Save(settings);

@@ -57,6 +57,7 @@ public sealed class ReceiverSettingsStore
         result.DeviceName = requested.DeviceName;
         result.ControllerHost = controllerHost;
         result.SharedKey = sharedKey;
+        result.UseSignedTcp = requested.UseSignedTcp;
         result.ClientSlot = requested.ClientSlot;
         result.ControlPort = requested.ControlPort;
         result.BulkPort = requested.BulkPort;

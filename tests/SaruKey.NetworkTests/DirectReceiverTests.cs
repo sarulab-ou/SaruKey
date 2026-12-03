@@ -93,13 +93,16 @@ internal static class DirectReceiverTests
         await using var controller = new PeerTransport(Path.Combine(root, "direct-controller"));
         controller.ConfirmPairingAsync = _ => throw new Exception("Direct selection must use the same authenticated invitation flow");
         await controller.StartAsync(controllerSettings, desktop, ct);
-        check((await controller.ConnectReceiverAtAsync(selected, 3, ct)).Success && controller.Peers.Count == 1 &&
+        var connection = await controller.ConnectReceiverAtAsync(selected, 3, ct);
+        // The controller completes after sending ready. The receiver publishes its
+        // peer separately, after reading ready and saving the assigned PC number.
+        if (connection.Success) await Until(() => trace.Any(entry => entry.Category == "connected"), ct);
+        check(connection.Success && controller.Peers.Count == 1 &&
             receiver.Peers.Count == 1 && receiverSettings.ClientSlot == 3,
-            "direct IP selection establishes mutual TLS with the selected PC slot");
+            "direct IP selection establishes mutual TLS with the selected PC slot: " + connection.Message);
         check(registrations == 2 && receiverSettings.ControllerHost == "" && controllerSettings.ControllerHost == "" &&
             controllerSettings.TrustedDevices.Single().Fingerprint == receiver.LocalFingerprint,
             "direct connection retains enrollment recheck and certificate pinning without saving the address as a host setting");
-        await Until(() => trace.Any(entry => entry.Category == "connected"), ct);
         var entries = trace.ToArray();
         check(entries.Any(entry => entry.Category == "bind" && entry.Message.Contains($"UDP {port}", StringComparison.Ordinal)) &&
             entries.Any(entry => entry.Category == "query" && entry.Message.Contains("127.0.0.1:", StringComparison.Ordinal)) &&

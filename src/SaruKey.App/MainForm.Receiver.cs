@@ -84,6 +84,7 @@ internal sealed partial class MainForm
         deviceName.Text = machine.DeviceName; host.Text = machine.ControllerHost;
         role.SelectedIndex = 1; slot.SelectedIndex = machine.ClientSlot - 2;
         clipboardEnabled.Checked = machine.ClipboardEnabled;
+        signedTcp.Checked = machine.UseSignedTcp;
     }
 
     private async Task AttachReceiverAsync()

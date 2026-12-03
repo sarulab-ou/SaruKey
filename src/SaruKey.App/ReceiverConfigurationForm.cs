@@ -12,6 +12,7 @@ internal sealed class ReceiverConfigurationForm : Form
     private readonly SharedKeyEditor sharedKey = new();
     private readonly NumericUpDown slot = new() { Minimum = 2, Maximum = 4, Value = 2, Dock = DockStyle.Fill };
     private readonly CheckBox sharing = new() { Text = "通常デスクトップでクリップボード・ファイル共有を許可", Checked = true, AutoSize = true };
+    private readonly CheckBox signedTcp = new() { Text = "平文TCP（暗号化なし・両PCで有効にする）", AutoSize = true };
     private readonly Label fingerprint = new() { Dock = DockStyle.Fill, AutoSize = true, MaximumSize = new(690, 0) };
     private readonly Label status = new() { Dock = DockStyle.Fill, AutoSize = true };
     private readonly Label registration = new() { Dock = DockStyle.Fill, AutoSize = true };
@@ -42,7 +43,9 @@ internal sealed class ReceiverConfigurationForm : Form
         table.Controls.Add(new Label { Text = "共通キー", AutoSize = true }, 0, 2); table.Controls.Add(sharedKey, 1, 2);
         table.Controls.Add(new Label { Text = "手動指定（任意）", AutoSize = true }, 0, 3); table.Controls.Add(host, 1, 3);
         table.Controls.Add(new Label { Text = "手動接続時の番号", AutoSize = true }, 0, 4); table.Controls.Add(slot, 1, 4);
-        table.Controls.Add(sharing, 0, 5); table.SetColumnSpan(sharing, 2);
+        var options = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false };
+        options.Controls.AddRange([sharing, signedTcp]);
+        table.Controls.Add(options, 0, 5); table.SetColumnSpan(options, 2);
         table.Controls.Add(registration, 0, 6); table.SetColumnSpan(registration, 2);
         table.Controls.Add(fingerprint, 0, 7); table.SetColumnSpan(fingerprint, 2);
         table.Controls.Add(peers, 0, 8); table.SetColumnSpan(peers, 2);
@@ -51,7 +54,7 @@ internal sealed class ReceiverConfigurationForm : Form
         var disable = new Button { Text = "受信を無効化（操作元に変更）", AutoSize = true };
         actions.Controls.AddRange([save, allowRegistration, forget, disable]); table.Controls.Add(actions, 0, 9); table.SetColumnSpan(actions, 2);
         table.Controls.Add(status, 0, 10); table.SetColumnSpan(status, 2);
-        foreach (var height in new[] { 78, 38, 42, 38, 38, 32, 52, 62 }) table.RowStyles.Add(new(SizeType.Absolute, height));
+        foreach (var height in new[] { 78, 38, 42, 38, 38, 64, 52, 62 }) table.RowStyles.Add(new(SizeType.Absolute, height));
         table.RowStyles.Add(new(SizeType.Percent, 100)); table.RowStyles.Add(new(SizeType.AutoSize)); table.RowStyles.Add(new(SizeType.Absolute, 52));
         Controls.Add(table);
         save.Click += async (_, _) => await ConfigureAsync();
@@ -61,6 +64,8 @@ internal sealed class ReceiverConfigurationForm : Form
             {
                 if (SharedConnectionKey.Normalize(sharedKey.Key) != savedSharedKey)
                 { status.Text = "共通キーを変更した場合は、先に「保存して受信を開始」を選んでください。"; return; }
+                if (latest?.Settings is { } saved && signedTcp.Checked != saved.UseSignedTcp)
+                { status.Text = "通信方式を変更した場合は、先に「保存して受信を開始」を選んでください。"; return; }
                 await ChangeAsync(new(ReceiverOperation.AllowSharedKeyPairing));
             }
             catch (ArgumentException) { status.Text = "共通キーを確認してください。"; }
@@ -91,7 +96,7 @@ internal sealed class ReceiverConfigurationForm : Form
         var settings = new AppSettings
         {
             Role = DeviceRole.Client, DeviceName = device.Text.Trim(), ControllerHost = host.Text.Trim(),
-            ClientSlot = (int)slot.Value, ClipboardEnabled = sharing.Checked, SharedKey = key,
+            ClientSlot = (int)slot.Value, ClipboardEnabled = sharing.Checked, SharedKey = key, UseSignedTcp = signedTcp.Checked,
             ControlPort = current?.ControlPort ?? defaults?.ControlPort ?? 47121,
             BulkPort = current?.BulkPort ?? defaults?.BulkPort ?? 47122,
             DiscoveryPort = current?.DiscoveryPort ?? defaults?.DiscoveryPort ?? 47123
@@ -127,6 +132,7 @@ internal sealed class ReceiverConfigurationForm : Form
             {
                 device.Text = config.DeviceName; host.Text = config.ControllerHost; slot.Value = Math.Clamp(config.ClientSlot, 2, 4);
                 sharing.Checked = config.ClipboardEnabled; sharedKey.Key = config.SharedKey; savedSharedKey = config.SharedKey;
+                signedTcp.Checked = config.UseSignedTcp;
             }
             initialized = true;
             UpdateRegistration();
@@ -151,6 +157,7 @@ internal sealed class ReceiverConfigurationForm : Form
     {
         save.Enabled = !saving;
         sharedKey.ReadOnly = saving;
+        signedTcp.Enabled = !saving;
         allowRegistration.Enabled = !saving && latest is { Configured: true, SharedKeyConfigured: true, Paused: false,
             State: { Ready: true, SecureDesktop: false } };
         registration.Text = latest switch
