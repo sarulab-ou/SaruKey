@@ -94,9 +94,8 @@ internal static class MachineResources
             var matches = store.Certificates.Find(X509FindType.FindByThumbprint, thumbprint, false);
             if (matches.Count != 1 || !matches[0].HasPrivateKey) throw new InvalidOperationException("The existing machine certificate is missing; repair trust explicitly instead of silently changing identity.");
             using var certificate = matches[0];
-            using var existingKey = certificate.GetRSAPrivateKey();
-            if (existingKey is not RSACryptoServiceProvider csp) throw new InvalidOperationException("Unexpected receiver private key provider.");
-            ProtectPrivateKey(csp, sid); return;
+            using var existingKey = CertificatePrivateKey.OpenMachineCsp(certificate);
+            ProtectPrivateKey(existingKey, sid); return;
         }
         var parameters = new CspParameters(24) { KeyContainerName = "SaruKey.Receiver." + Guid.NewGuid().ToString("N"), Flags = CspProviderFlags.UseMachineKeyStore };
         using var rsa = new RSACryptoServiceProvider(3072, parameters) { PersistKeyInCsp = true };

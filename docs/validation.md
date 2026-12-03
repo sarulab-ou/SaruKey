@@ -171,3 +171,20 @@ preview.1公開時点では、同じ本体バージョン`0.2.0`の正式版へ�
 | ダウンロード後のSHA-256 | `0d6ee787fdd1cdc535ed00d5680ac5daaa079f5509c7c92922ed3ac1ee5ee65f`。公開`SHA256SUMS`と一致 |
 
 更新判定の確認ではインストーラ起動・UAC操作・サービス設定変更・ユーザー設定保存を行っていません。公開済みインストーラをダウンロードして検証し、`artifacts/release-0.2.1/`へ保存しました。別PC間の通信と実際の更新適用は引き続き実機確認待ちです。
+
+## v0.2.2：更新時の既存機器鍵の読み込み
+
+2026-12-03、利用者から別PCのセットアップログを受領しました。ログでは0.2.0の導入確定後、次の更新が`MachineResources.ProvisionCertificate`の`Unexpected receiver private key provider.`で失敗し、復元処理へ進んでいます。復元後の実動作はこのログだけでは確認していません。
+
+既存コードは`GetRSAPrivateKey()`が`RSACryptoServiceProvider`を返すことを要求していました。Windowsの.NETはCSP鍵でも`RSACng`で返すため、この型判定が同じ既存鍵を拒否していました（[.NETの暗号実装](https://learn.microsoft.com/en-us/dotnet/standard/security/cross-platform-cryptography)）。証明書の[`CERT_KEY_PROV_INFO`](https://learn.microsoft.com/en-us/windows/win32/api/wincrypt/ns-wincrypt-crypt_key_prov_info)から実際のプロバイダー・コンテナー・鍵番号を取得し、`UseExistingKey`を指定して同じ鍵を開く方式へ修正しました。機器鍵の範囲、ソフトウェア鍵であること、証明書との公開鍵の一致を確認してから、従来と同じアクセス権を適用します。
+
+| ローカル検証 | 結果 |
+|---|---|
+| `scripts/test-setup.ps1` | 49チェック成功（既存34＋証明書回帰15）、検証用NSISインストーラのコンパイル成功 |
+| 原因の再現 | GUIDで作成したCurrentUser CSP鍵の証明書に対して、`GetRSAPrivateKey()`が`RSACng`を返すことを実際に確認 |
+| 同一性の維持 | 記録されたCSPコンテナーを再び開き、コンテナー名・公開鍵・証明書指紋が変わらないことを確認 |
+| 不正・欠落状態 | 存在しない鍵を生成しないこと、ユーザー鍵を機器鍵として開かないこと、異なる公開鍵・メタデータ欠落・真のCNGプロバイダー指定を拒否することを確認 |
+| 機器スコープの情報 | メモリ内証明書のメタデータだけで、MachineKeyStoreとUseExistingKeyの保持を確認。実際の機器鍵は開いていない |
+| 試験資源の削除 | 試験で作成したCurrentUser CSPコンテナーだけを削除し、再び開けないことを確認 |
+
+証明書はメモリ内にのみ作成し、証明書ストアへ登録していません。製品の機器証明書、サービス、ファイアウォール、レジストリ、ユーザー設定は変更していません。検証用インストーラは実行していません。報告されたPCでの0.2.2再試行、LocalMachine鍵のアクセス権適用と受信サービスの起動、保護画面での入力は引き続き実機確認待ちです。正式公開後にCIと配布物の結果を追記します。

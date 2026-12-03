@@ -3,4 +3,5 @@
   <!-- All five protected apphosts share one published runtime directory. Use the
        same WindowsDesktop runtime pack so facade assemblies remain identical. -->
   <ItemGroup><FrameworkReference Include="Microsoft.WindowsDesktop.App.WindowsForms" /></ItemGroup>
+  <ItemGroup><InternalsVisibleTo Include="SaruKey.SetupTests" /></ItemGroup>
 </Project>

@@ -11,7 +11,7 @@ New-Item -ItemType Directory -Path $testRoot | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Isolated setup transaction tests failed.' }
 if (!$SkipCompilerCheck) {
     # Compile an inert fixture installer, but never execute an elevated setup,
-    # create services/certificates, or modify firewall/registry on the host.
+    # create services/machine certificates, or modify firewall/registry on the host.
     $fixture = Join-Path $testRoot 'compiler-fixture'
     & dotnet publish (Join-Path $repositoryRoot 'src\SaruKey.Setup\SaruKey.Setup.csproj') -c Release --self-contained false -o $fixture --nologo
     if ($LASTEXITCODE -ne 0) { throw 'Setup helper fixture build failed.' }

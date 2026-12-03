@@ -1,12 +1,12 @@
-# SaruKey v0.2.1
+# SaruKey v0.2.2
 
 同じLAN内の最大4台で、1組のマウス・キーボードを共有するWindowsアプリです。操作元をPC 1、接続先をPC 2〜4として、画面端やショートカットで切り替えます。
 
 **v0.2.1から正式リリースとして配布し、「ヘルプ → 更新を確認…」で取得できます。** 利用者の指定により公開区分を変更しました。別PC間の通信、実サービスの導入・更新・削除とログイン・ロック・UAC画面操作は、引き続き実機確認待ちです。正式公開を実機試験の合格とは扱いません。
 
-**操作元からの接続先自動発見・共通キー接続**と、通常ユーザーからのサービス認証の修正を含みます。ホスト名・IPアドレスを入力せず、操作元から接続先のPC名を選べます。両PCをv0.2.1へ更新してください。preview.1／preview.2の本体は0.2.0なので、更新確認から0.2.1を検出できます。
+**v0.2.2では、既存の証明書を読み込む際に更新が失敗する不具合を修正しました。** 証明書・秘密鍵・端末登録を保持して更新します。接続先自動発見・共通キー接続・通常ユーザーからのサービス認証修正も含みます。両PCをv0.2.2へ更新してください。
 
-[インストーラをダウンロード](https://github.com/sarulab-ou/SaruKey/releases/download/v0.2.1/SaruKey_0.2.1_x64-setup.exe) · [SHA256SUMS](https://github.com/sarulab-ou/SaruKey/releases/download/v0.2.1/SHA256SUMS) · [リリースの詳細](https://github.com/sarulab-ou/SaruKey/releases/tag/v0.2.1)
+[インストーラをダウンロード](https://github.com/sarulab-ou/SaruKey/releases/download/v0.2.2/SaruKey_0.2.2_x64-setup.exe) · [SHA256SUMS](https://github.com/sarulab-ou/SaruKey/releases/download/v0.2.2/SHA256SUMS) · [リリースの詳細](https://github.com/sarulab-ou/SaruKey/releases/tag/v0.2.2)
 
 [インストール](#インストール) · [使い方](#使い方) · [検証記録](docs/validation.md) · [リリース一覧](https://github.com/sarulab-ou/SaruKey/releases)
 
@@ -22,14 +22,14 @@
 
 ## インストール
 
-1. リリースから取得した `SaruKey_0.2.1_x64-setup.exe` を実行し、管理者承認を行います。.NETランタイムは同梱します。
+1. リリースから取得した `SaruKey_0.2.2_x64-setup.exe` を実行し、管理者承認を行います。.NETランタイムは同梱します。
 2. 本体を `%ProgramFiles%\SaruKey` に導入します。スタートメニューを作成し、全ユーザーのデスクトップショートカットは任意で選択できます。
 3. サービス、受信設定、プライベート／ドメインのローカルネットワークに限定したファイアウォール規則を登録します。
 4. 必要な場合だけ「サービスからCtrl + Alt + Deleteの送信を許可」を選びます。初期値はオフで、既存の制限ポリシーは上書きしません。
 
 インストーラは管理者承認が済むまで受信サービスを停止しません。手動更新・削除の前には、各ログインセッションのSaruKey設定アプリを終了してください。配布物は未署名です。
 
-ローカルビルドの出力先は `artifacts/release-0.2.1/` で、配布物はインストーラと `SHA256SUMS` です。以前のプレリリースも保持しています。サービス版ではポータブルZIPやZIPによるアプリ置換を配布しません。[ビルド・配布手順](docs/releases.md)
+ローカルビルドの出力先は `artifacts/release-0.2.2/` で、配布物はインストーラと `SHA256SUMS` です。以前の配布物も保持しています。サービス版ではポータブルZIPやZIPによるアプリ置換を配布しません。[ビルド・配布手順](docs/releases.md)
 
 ## 使い方
 
@@ -75,7 +75,9 @@ Ctrl + Alt + Delete送信はWindowsのポリシーで許可された場合に使
 
 ### 更新と削除
 
-「ヘルプ → 更新を確認…」から、インストール済みの版より新しい正式リリースを確認できます。preview.1／preview.2をお使いの場合も、同じ操作で0.2.1への更新を検出できます。更新の適用時にはWindowsの管理者承認が必要です。
+「ヘルプ → 更新を確認…」から、インストール済みの版より新しい正式リリースを確認できます。本体0.2.0以降は同じ操作で0.2.2への更新を検出できます。更新の適用時にはWindowsの管理者承認が必要です。
+
+本体0.1.0は旧ZIP形式しか認識できないため、今回だけインストーラで手動移行してください。旧アプリを「ファイル → 終了」で閉じてから導入し、`%ProgramFiles%\SaruKey\SaruKey.exe`を起動してタイトルが0.2.2になったことを確認します。古い個人用ショートカットが残る場合があります。
 
 「ヘルプ → 更新を確認…」は正式リリースのインストーラを取得し、SHA-256を確認してからWindowsの管理者承認を求めます。承認後に設定アプリを終了し、インストーラがサービス停止・置換・起動確認を行います。更新に失敗した場合は旧ファイルとサービス設定を復元します。
 
@@ -92,6 +94,7 @@ Ctrl + Alt + Delete送信はWindowsのポリシーで許可された場合に使
 | インストール／復元の記録 | `%ProgramData%\SaruKey\Setup\setup.log` |
 | 検索・接続できない | 両PCの共通キー、接続先の受信開始・登録受付、同じLANとネットワーク種別を確認。TCP 47121・47122、UDP 47123を使用 |
 | 通常ユーザーから受信サービスを確認できない | preview.2以降ではサービス認証を修正。更新後も失敗する場合は、実際にエラーが出るPCの表示全文を確認 |
+| 更新時に `Unexpected receiver private key provider.` | v0.2.2のインストーラで再試行。既存の証明書・鍵・設定を削除する必要はありません |
 | 接続先を選べない | 入力サービスが準備中か停止中。設定画面の状態表示を確認 |
 | 証明書変更・登録拒否 | 自動再承認しません。相手を確認し、登録を解除して再登録 |
 
@@ -108,7 +111,7 @@ $env:PYTHONIOENCODING="utf-8"
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-setup.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1 -Version 0.2.1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1 -Version 0.2.2
 ```
 
 自動テストは入力をユーザーの画面へ注入せず、実製品のサービスも導入しません。実機受入項目は[検証記録](docs/validation.md)に記載します。Git操作は既定の `Ubuntu-24.04-WSL1`／`saru` を使用します。同梱.NETランタイムのライセンスと第三者通知は `licenses/` に含めます。

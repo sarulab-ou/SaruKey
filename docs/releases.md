@@ -6,6 +6,8 @@ preview.1／preview.2の本体は0.2.0です。単に公開区分を変えるだ
 
 v0.2.1の機能はpreview.2と同じで、接続先自動発見・共通キー接続・サービス認証の修正を含みます。以前のプレリリースと配布物は保持します。正式版タグのGitHub Actionsで、ビルド・自動テスト・パッケージ化・隔離セットアップ検証を通した成果物を公開します。
 
+現行版は[v0.2.2](https://github.com/sarulab-ou/SaruKey/releases/tag/v0.2.2)です。v0.2.0／0.2.1で既存証明書の読み込みをCSPのラッパー型に限定していた不具合を修正します。証明書に記録されたCSPプロバイダー・コンテナー・鍵番号で同じ機器鍵を開き直し、証明書指紋と端末登録を保持します。本体0.1.0はZIP専用のため一度だけ手動移行し、0.2.0以降はアプリ内更新を利用します。
+
 ## ビルド
 
 Windows版.NET 10 SDKで、リポジトリのルートから実行します。
@@ -18,16 +20,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-setup.ps1
 dotnet run --project tests/SaruKey.NetworkTests -c Release -- --large-transfer
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1 -Version 0.2.1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1 -Version 0.2.2
 ```
 
 NSISは`-NsisPath`、`NSIS_PATH`、PATH、既定のインストール先を優先します。見つからない場合は固定版3.13をダウンロードし、固定SHA-256を照合して`artifacts/tools`へ配置します。初回のみネット接続が必要です。同梱.NETランタイムのライセンス・第三者通知も収録します。
 
 バージョンは`Directory.Build.props`と一致させます。既存の出力先は上書きしません。再作成する場合は`-OutputDirectory`で`artifacts`内の別の出力先を指定します。
 
-| `artifacts/release-0.2.1/`の配布物 | 用途 |
+| `artifacts/release-0.2.2/`の配布物 | 用途 |
 |---|---|
-| `SaruKey_0.2.1_x64-setup.exe` | 初回導入・手動更新・アプリ内更新に使う管理者インストーラ |
+| `SaruKey_0.2.2_x64-setup.exe` | 初回導入・手動更新・アプリ内更新に使う管理者インストーラ |
 | `SHA256SUMS` | インストーラのSHA-256 |
 
 サービス版で公開するのはこの2点です。ZIP置換は使用しません。未署名のため、チェックサム検証をコード署名の代わりとは扱いません。
@@ -44,7 +46,7 @@ NSISは`-NsisPath`、`NSIS_PATH`、PATH、既定のインストール先を優�
 
 ## 検証の範囲
 
-通常テストは、TLS接続・再接続、入力世代、押下解除、IPCの認証・権限、保護画面中の共有停止、セットアップファイルの実置換・失敗時復元を検証します。セットアップ試験はGUIDで隔離した保存先とポリシーの判断ロジックを使用し、サービス・レジストリや利用者設定を変更しません。NSISの検証用インストーラはコンパイルしますが実行しません。
+通常テストは、TLS接続・再接続、入力世代、押下解除、IPCの認証・権限、保護画面中の共有停止、セットアップファイルの実置換・失敗時復元を検証します。セットアップ試験はGUIDで隔離した保存先とポリシーの判断ロジックを使用し、サービス・レジストリや利用者設定を変更しません。証明書読込の回帰試験ではGUID付きの一時的なCurrentUser CSP鍵とメモリ内証明書を使用し、試験後にその鍵だけを削除します。LocalMachineの証明書・機器鍵は変更しません。NSISの検証用インストーラはコンパイルしますが実行しません。
 
 SCMへの実登録、LocalServiceでの証明書利用、ProgramFilesの実際のACL、ファイアウォール、保護画面での入力、サービス自身の更新は実機試験に残ります。自動テスト合格をこれらの動作保証と扱いません。[検証記録と受入項目](validation.md)に分けて記載します。
 

@@ -43,8 +43,8 @@ LangString DesktopLink ${LANG_JAPANESE} "全ユーザーのデスクトップに
 LangString DesktopLink ${LANG_ENGLISH} "Create an all-users desktop shortcut"
 LangString SasOption ${LANG_JAPANESE} "サービスから Ctrl+Alt+Del の送信を許可（既存の制限は変更しません）"
 LangString SasOption ${LANG_ENGLISH} "Allow service Ctrl+Alt+Del requests (preserve existing restrictions)"
-LangString Failed ${LANG_JAPANESE} "セットアップに失敗しました。SaruKey を終了して再試行してください。詳細: C:\ProgramData\SaruKey\Setup\setup.log"
-LangString Failed ${LANG_ENGLISH} "Setup failed. Exit SaruKey and retry. Details: C:\ProgramData\SaruKey\Setup\setup.log"
+LangString Failed ${LANG_JAPANESE} "セットアップに失敗しました。原因はログで確認してください。詳細: C:\ProgramData\SaruKey\Setup\setup.log"
+LangString Failed ${LANG_ENGLISH} "Setup failed. Check the log for the cause: C:\ProgramData\SaruKey\Setup\setup.log"
 !macro INIT PREFIX HELPER
 Function ${PREFIX}.onInit
   SetRegView 64
