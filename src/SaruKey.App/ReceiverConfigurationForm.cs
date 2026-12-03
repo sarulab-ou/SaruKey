@@ -29,6 +29,7 @@ internal sealed class ReceiverConfigurationForm : Form
     public ReceiverConfigurationForm(ReceiverConfigurationDefaults? defaults = null)
     {
         this.defaults = defaults; stopToken = stop.Token;
+        Icon = AppIcon.Shared;
         if (defaults != null)
         { device.Text = defaults.DeviceName; sharing.Checked = defaults.ClipboardEnabled; }
         Text = "SaruKey — slaveの管理者設定"; Size = new(820, 790); MinimumSize = new(740, 720);

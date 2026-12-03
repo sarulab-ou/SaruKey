@@ -7,7 +7,7 @@ internal sealed partial class MainForm
     private async Task ConnectReceiverByAddressAsync()
     {
         if (discovering || busy || paused || receiverSession != null || role.SelectedIndex != 0) return;
-        using var dialog = new Form { Text = "IPアドレスで接続", Width = 540, Height = 230,
+        using var dialog = new Form { Icon = AppIcon.Shared, Text = "IPアドレスで接続", Width = 540, Height = 230,
             StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
             MinimizeBox = false, MaximizeBox = false, Font = Font };
         var explanation = new Label { Text = "slaveのIPv4アドレスを入力してください。\nslaveでは同じ共通キーを保存し、受信を開始します。",
@@ -61,7 +61,7 @@ internal sealed partial class MainForm
 
             // Read the atomically saved snapshot, not the live transport's mutable assignments.
             var assignments = store.Load().SlotAssignments;
-            using var dialog = new Form { Text = "slaveを選択", Width = 620, Height = 370,
+            using var dialog = new Form { Icon = AppIcon.Shared, Text = "slaveを選択", Width = 620, Height = 370,
                 StartPosition = FormStartPosition.CenterParent, MinimizeBox = false, MaximizeBox = false };
             var hint = new Label { Text = "slaveにも同じ共通キーを設定してください。初回はslaveの管理者設定で登録待ちを開始します。",
                 Dock = DockStyle.Top, Height = 60, Padding = new(10) };

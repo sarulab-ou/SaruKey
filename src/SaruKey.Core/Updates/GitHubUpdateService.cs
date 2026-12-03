@@ -117,6 +117,7 @@ public sealed class GitHubUpdateService : IDisposable
                     await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
                     progress?.Report(new(count, response.Content.Headers.ContentLength, "インストーラをダウンロード中" ));
                 }
+                progress?.Report(new(count, count, "更新ファイルを検証中"));
                 if (!CryptographicOperations.FixedTimeEquals(hash.GetHashAndReset(), Convert.FromHexString(expectedHash)))
                     throw new InvalidDataException("SHA-256 が一致しません。更新ファイルは使用しません。" );
             }

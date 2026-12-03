@@ -1,6 +1,8 @@
-# SaruKey v0.2.7
+# SaruKey v0.2.8
 
 同じLAN内の最大4台で、1組のマウス・キーボードを共有するWindowsアプリです。masterをPC 1、slaveをPC 2〜4として、画面端やショートカットで切り替えます。
+
+**v0.2.8では、アプリとセットアップのアイコンを統一し、更新画面に進捗バー・割合・容量を表示します。**
 
 **v0.2.7から、`master` はPC 1固定で、PC 2〜4の割り当てとIP指定は `master` 側で行います。** Ctrl + Alt + 2〜4で登録済みの端末に再接続できます。ログ欄には「ログをクリア」を追加しました。
 
@@ -8,7 +10,7 @@
 
 **v0.2.6では、WindowsのTLS認証で接続できない場合に「平文TCP（暗号化なし）」を両PCで選べます。** 初期設定はTLSです。masterからのIP指定、slaveの診断ログ、端末登録済みの証明書、従来の共通キーを引き継ぎます。
 
-[インストーラをダウンロード](https://github.com/sarulab-ou/SaruKey/releases/download/v0.2.7/SaruKey_0.2.7_x64-setup.exe) · [SHA256SUMS](https://github.com/sarulab-ou/SaruKey/releases/download/v0.2.7/SHA256SUMS) · [リリースの詳細](https://github.com/sarulab-ou/SaruKey/releases/tag/v0.2.7)
+[インストーラをダウンロード](https://github.com/sarulab-ou/SaruKey/releases/download/v0.2.8/SaruKey_0.2.8_x64-setup.exe) · [SHA256SUMS](https://github.com/sarulab-ou/SaruKey/releases/download/v0.2.8/SHA256SUMS) · [リリースの詳細](https://github.com/sarulab-ou/SaruKey/releases/tag/v0.2.8)
 
 [インストール](#インストール) · [使い方](#使い方) · [検証記録](docs/validation.md) · [リリース一覧](https://github.com/sarulab-ou/SaruKey/releases)
 
@@ -24,14 +26,14 @@ masterはログイン・ロック解除済みである必要があります。ma
 
 ## インストール
 
-1. リリースから取得した `SaruKey_0.2.7_x64-setup.exe` を実行し、管理者承認を行います。.NETランタイムは同梱します。
+1. リリースから取得した `SaruKey_0.2.8_x64-setup.exe` を実行し、管理者承認を行います。.NETランタイムは同梱します。
 2. 本体を `%ProgramFiles%\SaruKey` に導入します。スタートメニューを作成し、全ユーザーのデスクトップショートカットは任意で選択できます。
 3. サービス、受信設定、プライベート／ドメインのローカルネットワークに限定したファイアウォール規則を登録します。
 4. 必要な場合だけ「サービスからCtrl + Alt + Deleteの送信を許可」を選びます。初期値はオフで、既存の制限ポリシーは上書きしません。
 
 インストーラは管理者承認が済むまで受信サービスを停止しません。手動更新・削除の前には、各ログインセッションのSaruKey設定アプリを終了してください。配布物は未署名です。
 
-ローカルビルドの出力先は `artifacts/release-0.2.7/` で、配布物はインストーラと `SHA256SUMS` です。以前の配布物も保持しています。サービス版ではポータブルZIPやZIPによるアプリ置換を配布しません。[ビルド・配布手順](docs/releases.md)
+ローカルビルドの出力先は `artifacts/release-0.2.8/` で、配布物はインストーラと `SHA256SUMS` です。以前の配布物も保持しています。サービス版ではポータブルZIPやZIPによるアプリ置換を配布しません。[ビルド・配布手順](docs/releases.md)
 
 ## 使い方
 
@@ -111,9 +113,9 @@ Ctrl + Alt + 2〜4を押すと、登録済みのPCが切断中でも再接続を
 
 ### 更新と削除
 
-「ヘルプ → 更新を確認…」から、インストール済みの版より新しい正式リリースを確認できます。本体0.2.0〜0.2.6は同じ操作で0.2.7への更新を検出できます。更新の適用時にはWindowsの管理者承認が必要です。
+「ヘルプ → 更新を確認…」から、インストール済みの版より新しい正式リリースを確認できます。本体0.2.0〜0.2.7は同じ操作で0.2.8へ更新できます。更新の適用時にはWindowsの管理者承認が必要です。
 
-本体0.1.0は旧ZIP形式しか認識できないため、今回だけインストーラで手動移行してください。旧アプリを「ファイル → 終了」で閉じてから導入し、`%ProgramFiles%\SaruKey\SaruKey.exe`を起動してタイトルが0.2.7になったことを確認します。古い個人用ショートカットが残る場合があります。
+本体0.1.0は旧ZIP形式しか認識できないため、今回だけインストーラで手動移行してください。旧アプリを「ファイル → 終了」で閉じてから導入し、`%ProgramFiles%\SaruKey\SaruKey.exe`を起動してタイトルが0.2.8になったことを確認します。古い個人用ショートカットが残る場合があります。
 
 「ヘルプ → 更新を確認…」は正式リリースのインストーラを取得し、SHA-256を確認してからWindowsの管理者承認を求めます。承認後に設定アプリを終了し、セットアップ画面を表示せずサービス停止・置換・起動確認を行い、SaruKeyを開き直します。通常はPC自体の再起動は不要です。管理者承認を取り消した場合は、更新のためにアプリやサービスを終了しません。更新時にデスクトップショートカットやCtrl + Alt + Deleteの許可設定を変更しません。
 
@@ -149,9 +151,11 @@ $env:PYTHONIOENCODING="utf-8"
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-setup.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1 -Version 0.2.7
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1 -Version 0.2.8
 ```
 
 自動テストは入力をユーザーの画面へ注入せず、実製品のサービスも導入しません。実機受入項目は[検証記録](docs/validation.md)に記載します。Git操作は既定の `Ubuntu-24.04-WSL1`／`saru` を使用します。同梱.NETランタイムのライセンスと第三者通知は `licenses/` に含めます。
+
+アプリとインストーラの共通アイコンは `assets/SaruKey.ico` です。絵柄を変更するときは、Pillow が入った環境で `python scripts/build-icon.py` を実行します。
 
 [構成と通信の設計](docs/architecture.md) · [配布と更新](docs/releases.md)

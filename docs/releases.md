@@ -16,7 +16,9 @@ v0.2.5では、接続先のログ欄で検索の待受、受信・応答、端�
 
 v0.2.6では、両PCで平文TCPを明示的に選べるようにしました。
 
-現行版のv0.2.7では、登録済みPCへの再接続をショートカットから試行でき、IP指定とPC番号の割り当てはmasterで行います。本体0.1.0はZIP専用のため一度だけ手動移行し、0.2.0以降はアプリ内更新を利用します。[v0.2.7の配布物](https://github.com/sarulab-ou/SaruKey/releases/tag/v0.2.7)
+v0.2.7では、登録済みPCへの再接続をショートカットから試行でき、IP指定とPC番号の割り当てはmasterで行います。
+
+v0.2.8では、タスクバー・通知領域・アプリのウィンドウ・セットアップで使うアイコンを統一し、更新画面で進捗バーと割合、受信済みの容量を表示します。本体0.1.0は一度だけ手動移行し、0.2.0以降はアプリ内更新を利用します。[v0.2.8の配布物](https://github.com/sarulab-ou/SaruKey/releases/tag/v0.2.8)
 
 ## ビルド
 
@@ -30,16 +32,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-setup.ps1
 dotnet run --project tests/SaruKey.NetworkTests -c Release -- --large-transfer
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1 -Version 0.2.7
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1 -Version 0.2.8
 ```
 
 NSISは`-NsisPath`、`NSIS_PATH`、PATH、既定のインストール先を優先します。見つからない場合は固定版3.13をダウンロードし、固定SHA-256を照合して`artifacts/tools`へ配置します。初回のみネット接続が必要です。同梱.NETランタイムのライセンス・第三者通知も収録します。
 
 バージョンは`Directory.Build.props`と一致させます。既存の出力先は上書きしません。再作成する場合は`-OutputDirectory`で`artifacts`内の別の出力先を指定します。
 
-| `artifacts/release-0.2.7/`の配布物 | 用途 |
+| `artifacts/release-0.2.8/`の配布物 | 用途 |
 |---|---|
-| `SaruKey_0.2.7_x64-setup.exe` | 初回導入・手動更新・アプリ内更新に使う管理者インストーラ |
+| `SaruKey_0.2.8_x64-setup.exe` | 初回導入・手動更新・アプリ内更新に使う管理者インストーラ |
 | `SHA256SUMS` | インストーラのSHA-256 |
 
 サービス版で公開するのはこの2点です。ZIP置換は使用しません。未署名のため、チェックサム検証をコード署名の代わりとは扱いません。

@@ -64,6 +64,7 @@ internal sealed partial class MainForm : Form
     public MainForm(bool minimized, bool receiverStartup = false)
     {
         settings = store.Load(); startMinimized = minimized;
+        Icon = AppIcon.Shared;
         Text = $"SaruKey {Version}"; Size = new(900, 810); MinimumSize = new(840, 740);
         StartPosition = FormStartPosition.CenterScreen; Font = new Font("Yu Gothic UI", 10);
         var menu = new MenuStrip();
@@ -134,7 +135,7 @@ internal sealed partial class MainForm : Form
         trayMenu.Items.Add("slaveへ Ctrl + Alt + Delete", null, async (_, _) => await SendSecureAttentionAsync());
         trayMenu.Items.Add(trayExitMenu);
         trayExitMenu.Click += async (_, _) => await ExitAsync();
-        tray = new NotifyIcon { Icon = SystemIcons.Application, Text = "SaruKey — 停止中", ContextMenuStrip = trayMenu, Visible = true };
+        tray = new NotifyIcon { Icon = AppIcon.Shared, Text = "SaruKey — 停止中", ContextMenuStrip = trayMenu, Visible = true };
         tray.DoubleClick += (_, _) => ShowSettings();
         FormClosing += (_, e) => { if (!exiting) { e.Cancel = true; Hide(); tray.ShowBalloonTip(2000, "SaruKey", "通知領域に常駐しています。終了はトレイメニューから選択できます。", ToolTipIcon.Info); } };
         Shown += async (_, _) =>
@@ -348,7 +349,7 @@ internal sealed partial class MainForm : Form
         {
             if (pairingToken.IsCancellationRequested) { completion.TrySetResult(false); return; }
             ShowSettings();
-            using var dialog = new Form { Text = "SaruKey — 端末を登録", Width = 680, Height = 360, StartPosition = FormStartPosition.CenterParent, MinimizeBox = false, MaximizeBox = false };
+            using var dialog = new Form { Icon = AppIcon.Shared, Text = "SaruKey — 端末を登録", Width = 680, Height = 360, StartPosition = FormStartPosition.CenterParent, MinimizeBox = false, MaximizeBox = false };
             var text = new TextBox { Multiline = true, ReadOnly = true, Dock = DockStyle.Fill, ScrollBars = ScrollBars.Vertical, Font = new Font("Consolas", 11), Text =
                 $"接続するPC: {request.Name}\r\n\r\n相手PCの指紋:\r\n{request.Fingerprint}\r\n\r\nこのPCの指紋:\r\n{transport?.LocalFingerprint}\r\n\r\n両方のPCで指紋が一致していることを確認してください。\r\n登録した端末とは入力・クリップボード・ファイルを共有します。" };
             var controls = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 50, FlowDirection = FlowDirection.RightToLeft, Padding = new(8) };
@@ -516,7 +517,7 @@ internal sealed partial class MainForm : Form
     {
         if (settings.Role == DeviceRole.Client) { _ = ConfigureReceiverAsync(); return; }
         if (session != null) { MessageBox.Show(this, "登録の解除は接続を停止してから行ってください。", "SaruKey"); return; }
-        using var dialog = new Form { Text = "登録端末を管理", Width = 640, Height = 340, StartPosition = FormStartPosition.CenterParent };
+        using var dialog = new Form { Icon = AppIcon.Shared, Text = "登録端末を管理", Width = 640, Height = 340, StartPosition = FormStartPosition.CenterParent };
         var list = new ListBox { Dock = DockStyle.Fill };
         foreach (var d in settings.TrustedDevices) list.Items.Add($"{d.Name}  [{d.Id}]  PC {settings.SlotAssignments.GetValueOrDefault(d.Id, 0)}");
         var remove = new Button { Text = "選択した端末の登録を解除", Dock = DockStyle.Bottom, Height = 38 };
@@ -543,17 +544,13 @@ internal sealed partial class MainForm : Form
             var release = result.Release;
             var notes = release.ReleaseNotes.Length > 1800 ? release.ReleaseNotes[..1800] + "…" : release.ReleaseNotes;
             if (MessageBox.Show(this, $"新しいバージョン {release.Version} があります。\n現在: {Version}\n\n{notes}\n\n更新しますか？ 管理者承認後に自動で更新し、SaruKeyを再起動します。", "SaruKey — 更新", MessageBoxButtons.YesNo, MessageBoxIcon.Information) != DialogResult.Yes) return;
-            using var progressDialog = new Form { Text = "SaruKey — 更新をダウンロード", Width = 520, Height = 150, StartPosition = FormStartPosition.CenterParent, ControlBox = false };
-            var progressLabel = new Label { Dock = DockStyle.Fill, Padding = new(16), Text = "ダウンロードを開始しています…" };
-            var cancel = new Button { Dock = DockStyle.Bottom, Height = 36, Text = "キャンセル" }; cancel.Click += (_, _) => cancellation.Cancel();
-            progressDialog.Controls.Add(progressLabel); progressDialog.Controls.Add(cancel); progressDialog.Show(this);
             InstallerDownload downloaded;
-            try
+            using (var progressDialog = new UpdateDownloadForm(release.Version, cancellation, Font))
             {
+                progressDialog.Show(this);
                 downloaded = await service.DownloadInstallerAsync(release, new Progress<UpdateDownloadProgress>(p =>
-                { if (!progressLabel.IsDisposed) progressLabel.Text = $"{p.Phase}\n{p.BytesReceived:N0} / {p.TotalBytes:N0} バイト"; }), cancellation.Token);
+                    progressDialog.Report(p)), cancellation.Token);
             }
-            finally { progressDialog.Close(); }
             cancellation.Token.ThrowIfCancellationRequested();
             if (exiting) return;
             // Keep the receiver alive until Windows has completed the elevation prompt.

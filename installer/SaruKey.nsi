@@ -30,6 +30,8 @@ Var BootstrapOwned
 Var UpdateMode
 Var FailureReported
 !define MUI_ABORTWARNING
+!define MUI_ICON "${SARUKEY_ICON}"
+!define MUI_UNICON "${SARUKEY_ICON}"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_INSTFILES

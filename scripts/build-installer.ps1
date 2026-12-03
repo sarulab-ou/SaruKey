@@ -133,7 +133,8 @@ foreach ($command in @($bootstrapCreate, $bootstrapClean)) {
 }
 [IO.File]::WriteAllText((Join-Path $buildDirectory 'bootstrap-create.ps1'), $bootstrapCreate)
 [IO.File]::WriteAllText((Join-Path $buildDirectory 'bootstrap-cleanup.ps1'), $bootstrapClean)
-$arguments = @('/V2', '/NOCD', "/DAPP_VERSION=$Version", "/DOUTPUT_FILE=$outputFile", "/DGENERATED_DIR=$buildDirectory", "/DBOOTSTRAP_ID=$bootstrapId", ('/DBOOTSTRAP_CREATE=' + (Escape-Nsis $bootstrapCreate)), ('/DBOOTSTRAP_CLEAN=' + (Escape-Nsis $bootstrapClean)), ('/DINSTALL_SIZE_KB=' + [math]::Ceiling($totalBytes / 1024)), (Join-Path $repositoryRoot 'installer\SaruKey.nsi'))
+$iconPath = Join-Path $repositoryRoot 'assets\SaruKey.ico'
+$arguments = @('/V2', '/NOCD', "/DAPP_VERSION=$Version", "/DOUTPUT_FILE=$outputFile", "/DGENERATED_DIR=$buildDirectory", "/DSARUKEY_ICON=$iconPath", "/DBOOTSTRAP_ID=$bootstrapId", ('/DBOOTSTRAP_CREATE=' + (Escape-Nsis $bootstrapCreate)), ('/DBOOTSTRAP_CLEAN=' + (Escape-Nsis $bootstrapClean)), ('/DINSTALL_SIZE_KB=' + [math]::Ceiling($totalBytes / 1024)), (Join-Path $repositoryRoot 'installer\SaruKey.nsi'))
 & $compiler @arguments
 if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $outputFile -PathType Leaf)) { throw 'NSIS installer compilation failed.' }
 if ($null -ne $ResolvedCompilerPath) { $ResolvedCompilerPath.Value = $compiler }
