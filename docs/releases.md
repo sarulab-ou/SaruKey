@@ -1,14 +1,10 @@
 # 配布と更新
 
-v0.2.0は実機受入試験待ちです。利用者の指定により、検証用の[v0.2.0-preview.2](https://github.com/sarulab-ou/SaruKey/releases/tag/v0.2.0-preview.2)をプレリリースとして配布します。正式版は実機合格後に公開します。v0.1.1は公開せず、既存のビルド成果物は過去の検証記録として保持します。
+利用者の指定により、[v0.2.1](https://github.com/sarulab-ou/SaruKey/releases/tag/v0.2.1)から正式リリースとして配布し、アプリの「ヘルプ → 更新を確認…」の対象にします。実機受入は未完了のままで、正式公開を試験合格とは扱いません。未確認事項はリリースノートと検証記録に明記します。
 
-preview.2は、`6138eb94e9c872f38ee67fdec8aa787004278a9b`に記録した実装をコミット前に生成・検証した既存インストーラを使用します。公開準備で再ビルドは行いません。本体のバージョンは0.2.0です。プレリリースはアプリ内更新の対象外で、preview.1からの更新と同じ番号の正式版への切替はインストーラによる手動更新が必要です。
+preview.1／preview.2の本体は0.2.0です。単に公開区分を変えるだけでは新しい版と判定されないため、本体・インストーラを0.2.1としてビルドし、GitHubの正式版かつLatestとして公開します。既存の0.2.0でも更新コードの変更なしに検出できます。
 
-preview.2には、操作元からの接続先自動発見・共通キー接続と、通常ユーザーからのサービス認証の修正を追加しています。両PCへ同じインストーラを手動適用します。配布物は以下の別出力先に生成済みで、SHA-256を検証しています。公開済みpreview.1の配布物（`db555fd590e4096e230d72d164f996827d157ca8`の実装）は置換しません。
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1 -Version 0.2.0 -OutputDirectory artifacts/local-discovery-0.2.0
-```
+v0.2.1の機能はpreview.2と同じで、接続先自動発見・共通キー接続・サービス認証の修正を含みます。以前のプレリリースと配布物は保持します。正式版タグのGitHub Actionsで、ビルド・自動テスト・パッケージ化・隔離セットアップ検証を通した成果物を公開します。
 
 ## ビルド
 
@@ -22,16 +18,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-setup.ps1
 dotnet run --project tests/SaruKey.NetworkTests -c Release -- --large-transfer
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1 -Version 0.2.0
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1 -Version 0.2.1
 ```
 
 NSISは`-NsisPath`、`NSIS_PATH`、PATH、既定のインストール先を優先します。見つからない場合は固定版3.13をダウンロードし、固定SHA-256を照合して`artifacts/tools`へ配置します。初回のみネット接続が必要です。同梱.NETランタイムのライセンス・第三者通知も収録します。
 
 バージョンは`Directory.Build.props`と一致させます。既存の出力先は上書きしません。再作成する場合は`-OutputDirectory`で`artifacts`内の別の出力先を指定します。
 
-| `artifacts/local-discovery-0.2.0/`のpreview.2配布物 | 用途 |
+| `artifacts/release-0.2.1/`の配布物 | 用途 |
 |---|---|
-| `SaruKey_0.2.0_x64-setup.exe` | 初回導入・手動更新に使う管理者インストーラ |
+| `SaruKey_0.2.1_x64-setup.exe` | 初回導入・手動更新・アプリ内更新に使う管理者インストーラ |
 | `SHA256SUMS` | インストーラのSHA-256 |
 
 サービス版で公開するのはこの2点です。ZIP置換は使用しません。未署名のため、チェックサム検証をコード署名の代わりとは扱いません。
@@ -54,11 +50,11 @@ SCMへの実登録、LocalServiceでの証明書利用、ProgramFilesの実際�
 
 ## 公開手順
 
-1. 隔離したWindows 11 x64環境と別の操作元で、検証記録の実機受入項目を確認する。
-2. 実施日・環境・結果・制約をREADMEと検証記録へ反映し、`docs/release-notes/0.2.0.md`の受入状態を更新する。
-3. 自動テストとパッケージ化を実行し、インストーラとSHA256SUMSを照合する。
-4. v0.2.0を公開し、公開後の配布物と「ヘルプ → 更新」の経路を確認する。
+1. `Directory.Build.props`の版を上げ、対応するリリースノートに変更内容と実機受入の実際の状態を記載する。
+2. 実機未検証の正式公開を利用者が指定した場合は、その公開承認をリリースノートへ記録する。未実施を合格へ書き換えない。
+3. 正式版タグからビルド・自動テスト・パッケージ化・隔離セットアップ検証を実行し、インストーラとSHA256SUMSを公開する。
+4. 公開後の配布物と、旧版から「ヘルプ → 更新」で検出できることを確認する。
 
-GitHub Actionsは正式版タグまたは明示的な手動実行でビルドします。正式公開はリリースノートに`実機受入: 合格`という独立した行がある場合だけ進みます。実機未確認の間は正式版タグ・正式リリースを公開しません。
+GitHub Actionsは正式版タグまたは明示的な手動実行でビルドします。正式公開は、自動検証に加え、リリースノートに`実機受入: 合格`または`公開承認: 利用者指定（実機受入未完了）`という独立した行がある場合に進みます。後者は実機未検証での正式公開を明示的に指定された場合だけ記載します。
 
 検証用プレリリースは、明示的な公開依頼がある場合にだけ、検証済みのインストーラとSHA256SUMSを添付してGitHubのPrereleaseとして公開します。タグは`v0.2.0-preview.1`のように正式版と分け、リリースノートには実機未検証とアプリ内更新対象外であることを記載します。プレリリースタグは正式版ワークフローを起動しません。Git/ghは既定の`Ubuntu-24.04-WSL1`／`saru`を使用します。
