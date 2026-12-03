@@ -1,12 +1,12 @@
-# SaruKey v0.2（開発版）
+# SaruKey v0.2.0-preview.2
 
 同じLAN内の最大4台で、1組のマウス・キーボードを共有するWindowsアプリです。操作元をPC 1、接続先をPC 2〜4として、画面端やショートカットで切り替えます。
 
-**v0.2.0-preview.1は実機検証待ちのプレリリースです。** 接続先のログイン・ロック・UAC画面へ入力するサービス構成を実装していますが、実サービスの導入・更新・削除と保護画面操作は実機未検証です。正式版v0.2.0は実機試験合格後に公開します。v0.1.1は公開していません。
+**v0.2.0-preview.2は実機検証待ちのプレリリースです。** 接続先のログイン・ロック・UAC画面へ入力するサービス構成を実装していますが、別PC間の通信、実サービスの導入・更新・削除と保護画面操作は実機未検証です。正式版v0.2.0は実機試験合格後に公開します。v0.1.1は公開していません。
 
-現在のソースには、公開済みpreview.1の後に追加した**操作元からの接続先自動発見・共通キー接続**と、通常ユーザーからのサービス認証の修正を含みます。以下の使い方はこの開発版が対象です。公開済みpreview.1にはこれらの変更が含まれないため、試す場合は両PCを新しくビルドしたインストーラで更新してください。
+preview.2では、**操作元からの接続先自動発見・共通キー接続**と、通常ユーザーからのサービス認証の修正を追加しました。ホスト名・IPアドレスを入力せず、操作元から接続先のPC名を選べます。試す場合は両PCをpreview.2のインストーラで更新してください。
 
-[検証用インストーラをダウンロード](https://github.com/sarulab-ou/SaruKey/releases/download/v0.2.0-preview.1/SaruKey_0.2.0_x64-setup.exe) · [SHA256SUMS](https://github.com/sarulab-ou/SaruKey/releases/download/v0.2.0-preview.1/SHA256SUMS) · [プレリリースの詳細](https://github.com/sarulab-ou/SaruKey/releases/tag/v0.2.0-preview.1)
+[検証用インストーラをダウンロード](https://github.com/sarulab-ou/SaruKey/releases/download/v0.2.0-preview.2/SaruKey_0.2.0_x64-setup.exe) · [SHA256SUMS](https://github.com/sarulab-ou/SaruKey/releases/download/v0.2.0-preview.2/SHA256SUMS) · [プレリリースの詳細](https://github.com/sarulab-ou/SaruKey/releases/tag/v0.2.0-preview.2)
 
 [インストール](#インストール) · [使い方](#使い方) · [検証記録](docs/validation.md) · [リリース一覧](https://github.com/sarulab-ou/SaruKey/releases)
 
@@ -29,7 +29,7 @@
 
 インストーラは管理者承認が済むまで受信サービスを停止しません。手動更新・削除の前には、各ログインセッションのSaruKey設定アプリを終了してください。配布物は未署名です。
 
-ローカル出力は `artifacts/release-0.2.0/` のインストーラと `SHA256SUMS` です。サービス版ではポータブルZIPやZIPによるアプリ置換を配布しません。[ビルド・配布手順](docs/releases.md)
+preview.2のローカル配布物は `artifacts/local-discovery-0.2.0/` のインストーラと `SHA256SUMS` です。preview.1の `artifacts/release-0.2.0/` は保持しています。サービス版ではポータブルZIPやZIPによるアプリ置換を配布しません。[ビルド・配布手順](docs/releases.md)
 
 ## 使い方
 
@@ -91,7 +91,7 @@ Ctrl + Alt + Delete送信はWindowsのポリシーで許可された場合に使
 | 操作元の設定・共有キャッシュ | `%LOCALAPPDATA%\SaruKey` |
 | インストール／復元の記録 | `%ProgramData%\SaruKey\Setup\setup.log` |
 | 検索・接続できない | 両PCの共通キー、接続先の受信開始・登録受付、同じLANとネットワーク種別を確認。TCP 47121・47122、UDP 47123を使用 |
-| 通常ユーザーから受信サービスを確認できない | preview.1後の開発版ではサービス認証を修正。更新後も失敗する場合は、実際にエラーが出るPCの表示全文を確認 |
+| 通常ユーザーから受信サービスを確認できない | preview.2ではサービス認証を修正。更新後も失敗する場合は、実際にエラーが出るPCの表示全文を確認 |
 | 接続先を選べない | 入力サービスが準備中か停止中。設定画面の状態表示を確認 |
 | 証明書変更・登録拒否 | 自動再承認しません。相手を確認し、登録を解除して再登録 |
 
