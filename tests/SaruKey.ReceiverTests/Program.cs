@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text.Json;
 using SaruKey.Core;
 using SaruKey.Core.Networking;
 using SaruKey.Core.Services;
@@ -145,6 +146,17 @@ try
     var systemStatus = await host.HandleRequestAsync(new("system", 0, 4, true, false, false, true), new(ReceiverOperation.Query), default);
     Check(userStatus.Status!.Settings!.SharedKey == "" && systemStatus.Status!.Settings!.SharedKey == "" &&
         adminStatus.Status!.Settings!.SharedKey == configured.SharedKey, "only elevated administrator Query reveals the common key");
+    network.Diagnostic("query", "UDP search received");
+    network.Diagnostic("reply", "UDP reply sent");
+    network.Diagnostic("query", "duplicate query");
+    var historyResponse = await host.HandleRequestAsync(user, new(ReceiverOperation.Query), default);
+    var serialized = JsonSerializer.Serialize(historyResponse);
+    var history = JsonSerializer.Deserialize<ReceiverResponse>(serialized)!.Status!.Diagnostics!;
+    Check(history.Entries.Select(entry => entry.Message).TakeLast(2).SequenceEqual(["UDP search received", "UDP reply sent"]) &&
+        !serialized.Contains(configured.SharedKey, StringComparison.Ordinal),
+        "active console Query delivers ordered diagnostics through JSON without the key or duplicate network events");
+    Check((await host.HandleRequestAsync(stranger, new(ReceiverOperation.Query), default)).Status is null,
+        "inactive sessions cannot read receiver diagnostics");
     Check(await network.ConfirmPairingAsync!(KeyRequest()) && host.GetStatus().PendingPairings.Length == 0,
         "verified common key enrolls during the administrator-opened normal-desktop window");
     Check(!await network.ConfirmPairingAsync!(new(Guid.NewGuid().ToString("N"), "unproven controller", "AB")),
@@ -152,6 +164,8 @@ try
     Interlocked.Add(ref milliseconds, 300_001);
     Check(!await network.ConfirmPairingAsync!(KeyRequest()) && host.GetStatus().PairingSecondsRemaining == 0,
         "new common-key enrollment expires after five minutes without wall-clock sleeps");
+    Check(host.GetStatus().Diagnostics!.Entries.Any(entry => entry.Message.Contains("登録待ちを開始（5分）", StringComparison.Ordinal)),
+        "receiver history explains when a verified new peer must reopen enrollment");
     Check((await host.HandleRequestAsync(admin, new(ReceiverOperation.AllowSharedKeyPairing), default)).Success && await network.ConfirmPairingAsync!(KeyRequest()),
         "administrator can explicitly reopen a timed-out enrollment window");
     await host.HandleRequestAsync(user, new(ReceiverOperation.Pause), default);
@@ -184,6 +198,8 @@ try
         await restarted.InitializeAsync();
         Check(restarted.GetStatus().SharedKeyConfigured && restarted.GetStatus().PairingSecondsRemaining == 0 &&
             !await restartedNetwork!.ConfirmPairingAsync!(KeyRequest()), "service restart retains the key but never restores a new-peer enrollment window");
+        Check(restarted.GetStatus().Diagnostics!.ServiceInstance != history.ServiceInstance,
+            "service restart identifies its new diagnostic history even when entry sequences restart");
     }
     var failedTransport = new FakeTransport { StartFailure = new IOException("fixture discovery port unavailable") };
     bool failStart = true;
@@ -206,6 +222,15 @@ try
     await host.HandleRequestAsync(admin, new(ReceiverOperation.Disable), default);
     Check(host.GetStatus().PairingSecondsRemaining == 0 && new ReceiverSettingsStore(directory).Load().SharedKey == configured.SharedKey,
         "disable closes enrollment while preserving the machine common key");
+    var lastSequence = host.GetStatus().Diagnostics!.Entries.Last().Sequence;
+    for (int i = 0; i < 21; i++)
+    {
+        await host.HandleRequestAsync(user, new(ReceiverOperation.Pause), default);
+        await host.HandleRequestAsync(user, new(ReceiverOperation.Resume), default);
+    }
+    var retained = host.GetStatus().Diagnostics!.Entries;
+    Check(retained.Length == 40 && retained[0].Sequence == lastSequence + 3 && retained[^1].Sequence == lastSequence + 42,
+        "receiver history keeps only the 40 most recent entries with stable sequence numbers");
     Console.WriteLine($"All {checks} receiver fixture checks passed. No services installed or desktops changed.");
 }
 finally
@@ -229,6 +254,7 @@ sealed class FakeTransport : IPeerTransport
     public event Action<string, ClipboardContent>? ClipboardReceived;
     public event Action<TransferProgress>? TransferProgressChanged;
     public event Action<string>? StatusChanged;
+    public event Action<string, string>? ReceiverDiagnostic;
     public event Action<string, ReceiverState>? PeerStateChanged;
     public Func<PairingRequest, Task<bool>>? ConfirmPairingAsync { get; set; }
     public Func<long, CancellationToken, Task<RemoteCommandResult>>? SecureAttentionHandler { get; set; }
@@ -242,6 +268,7 @@ sealed class FakeTransport : IPeerTransport
     public void Connect() => PeerConnected?.Invoke(new("controller", "fixture", 1, new([new(0, 0, 1920, 1080)])));
     public void Input(InputEvent input) => InputReceived?.Invoke("controller", input);
     public void Clipboard(ClipboardContent content) => ClipboardReceived?.Invoke("controller", content);
+    public void Diagnostic(string category, string message) => ReceiverDiagnostic?.Invoke(category, message);
     public Task SetReceiverStateAsync(ReceiverState state, CancellationToken cancellationToken = default) { State = state; return Task.CompletedTask; }
     public Task<RemoteCommandResult> RequestSecureAttentionAsync(string peerId, CancellationToken cancellationToken = default) => Task.FromResult(new RemoteCommandResult(false, "fixture"));
     public Task StartAsync(AppSettings settings, DesktopInfo desktop, CancellationToken cancellationToken = default) =>

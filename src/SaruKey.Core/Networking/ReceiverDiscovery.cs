@@ -161,6 +161,7 @@ public sealed partial class PeerTransport
     private void StartReceiverDiscovery(CancellationToken ct)
     {
         _discovery = new UdpClient(new IPEndPoint(IPAddress.Any, _settings.DiscoveryPort));
+        ReportReceiverDiagnostic("bind", $"検索・IP指定を待受中。IPv4 UDP {_settings.DiscoveryPort}（全インターフェース）。");
         Track(RespondAsReceiverAsync(_discovery, ct));
         Status("操作元からの検索・接続を待っています。ホスト名の指定は不要です。");
     }
@@ -181,37 +182,76 @@ public sealed partial class PeerTransport
                 foreach (var expired in challenges.Where(x => now - x.Value.Issued > 30_000).Select(x => x.Key).ToArray()) challenges.Remove(expired);
                 if (packet.Type == "sarukey-receiver-query-2")
                 {
-                    if (challenges.Count >= 128) continue;
+                    ReportReceiverDiagnostic("query", $"検索を受信しました。送信元 {datagram.RemoteEndPoint}。");
+                    if (challenges.Count >= 128)
+                    {
+                        ReportReceiverDiagnostic("query-busy", "検索の処理上限に達したため、応答を見送りました。");
+                        continue;
+                    }
                     string challenge = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
                     challenges[challenge] = new(packet.Nonce, datagram.RemoteEndPoint.Address, now);
                     var response = new ReceiverDiscoveryPacket("sarukey-receiver-2", packet.Nonce, _settings.DeviceId,
                         _settings.DeviceName, LocalFingerprint, challenge, Connected: !_connections.IsEmpty);
-                    try { await socket.SendAsync(JsonSerializer.SerializeToUtf8Bytes(response), datagram.RemoteEndPoint, ct).ConfigureAwait(false); }
-                    catch (SocketException) { /* The requester may have left while the response was prepared. */ }
+                    try
+                    {
+                        await socket.SendAsync(JsonSerializer.SerializeToUtf8Bytes(response), datagram.RemoteEndPoint, ct).ConfigureAwait(false);
+                        ReportReceiverDiagnostic("reply", $"検索応答を送信しました。宛先 {datagram.RemoteEndPoint}。");
+                    }
+                    catch (SocketException e)
+                    {
+                        ReportReceiverDiagnostic("reply-error", $"検索応答を送信できません。宛先 {datagram.RemoteEndPoint} ({e.SocketErrorCode})。");
+                    }
                 }
-                else if (packet.Type == "sarukey-invite-2" && packet.Id == _settings.DeviceId &&
-                    packet.Fingerprint == LocalFingerprint && Guid.TryParseExact(packet.ControllerId, "N", out _) &&
-                    DiscoveryService.Hex(packet.ControllerFingerprint, 64) && packet.ControlPort is >= 1024 and <= 65535 &&
-                    packet.BulkPort is >= 1024 and <= 65535 && packet.ControlPort != packet.BulkPort && packet.Slot is >= 2 and <= 4 &&
-                    packet.Challenge is not null && challenges.TryGetValue(packet.Challenge, out var challenge) &&
-                    challenge.Nonce == packet.Nonce && challenge.Source.Equals(datagram.RemoteEndPoint.Address) &&
-                    SharedConnectionKey.Matches(DiscoveryService.InvitationProof(_sharedKey, packet), packet.Proof))
+                else if (packet.Type == "sarukey-invite-2")
                 {
+                    if (packet.Id != _settings.DeviceId || packet.Fingerprint != LocalFingerprint ||
+                        !Guid.TryParseExact(packet.ControllerId, "N", out _) || !DiscoveryService.Hex(packet.ControllerFingerprint, 64) ||
+                        packet.ControlPort is < 1024 or > 65535 || packet.BulkPort is < 1024 or > 65535 ||
+                        packet.ControlPort == packet.BulkPort || packet.Slot is < 2 or > 4 ||
+                        packet.Challenge is null || !challenges.TryGetValue(packet.Challenge, out var challenge) ||
+                        challenge.Nonce != packet.Nonce || !challenge.Source.Equals(datagram.RemoteEndPoint.Address))
+                    {
+                        ReportReceiverDiagnostic("invite-invalid", $"接続依頼を拒否しました。検索結果が無効、または期限切れです。送信元 {datagram.RemoteEndPoint}。");
+                        continue;
+                    }
+                    if (!SharedConnectionKey.Matches(DiscoveryService.InvitationProof(_sharedKey, packet), packet.Proof))
+                    {
+                        ReportReceiverDiagnostic("invite-key", $"接続依頼を拒否しました。共通キーの照合に失敗しました。送信元 {datagram.RemoteEndPoint}。");
+                        continue;
+                    }
                     // One-use, source-bound challenge. Never accept a callback host from the packet.
                     challenges.Remove(packet.Challenge);
-                    if (!_connections.IsEmpty) continue;
+                    if (!_connections.IsEmpty)
+                    {
+                        ReportReceiverDiagnostic("invite-connected", "接続依頼を見送りました。別の接続が有効です。");
+                        continue;
+                    }
                     TrustedDevice? known;
                     lock (_settingsLock) known = _settings.TrustedDevices.FirstOrDefault(x => x.Id == packet.ControllerId);
-                    if (known is not null && !WireProtocol.SameFingerprint(known.Fingerprint, packet.ControllerFingerprint!)) continue;
+                    if (known is not null && !WireProtocol.SameFingerprint(known.Fingerprint, packet.ControllerFingerprint!))
+                    {
+                        ReportReceiverDiagnostic("invite-cert", "接続依頼を拒否しました。操作元の証明書が登録時と異なります。");
+                        continue;
+                    }
                     if (!_invitations.Writer.TryWrite(new(datagram.RemoteEndPoint.Address.ToString(), packet.ControlPort,
-                        packet.BulkPort, packet.ControllerId!, packet.ControllerFingerprint!, packet.Slot))) continue;
+                        packet.BulkPort, packet.ControllerId!, packet.ControllerFingerprint!, packet.Slot)))
+                    {
+                        ReportReceiverDiagnostic("invite-busy", "接続依頼を見送りました。前の依頼を処理中です。");
+                        continue;
+                    }
+                    ReportReceiverDiagnostic("invite-ok", $"共通キーを照合し、PC {packet.Slot} への接続依頼を受け付けました。送信元 {datagram.RemoteEndPoint}。");
                     var ack = packet with { Type = "sarukey-invited-2", Proof = DiscoveryService.AcknowledgementProof(_sharedKey, packet) };
                     try { await socket.SendAsync(JsonSerializer.SerializeToUtf8Bytes(ack), datagram.RemoteEndPoint, ct).ConfigureAwait(false); }
-                    catch (SocketException) { }
+                    catch (SocketException e) { ReportReceiverDiagnostic("ack-error", $"接続依頼への応答を送信できません ({e.SocketErrorCode})。"); }
                 }
             }
         }
         catch (Exception e) when (ct.IsCancellationRequested && e is OperationCanceledException or SocketException or ObjectDisposedException) { }
+        catch (SocketException e)
+        {
+            ReportReceiverDiagnostic("discovery-error", $"検索の待受が終了しました。UDP {_settings.DiscoveryPort} ({e.SocketErrorCode})。");
+            throw;
+        }
     }
 
     public async Task<RemoteCommandResult> ConnectReceiverAtAsync(DiscoveredReceiver receiver, int requestedSlot, CancellationToken cancellationToken = default)

@@ -21,6 +21,7 @@ public sealed partial class ReceiverHost : IAsyncDisposable
     private readonly Channel<QueuedInput> _inputs = Channel.CreateBounded<QueuedInput>(new BoundedChannelOptions(2048)
         { SingleReader = false, FullMode = BoundedChannelFullMode.Wait });
     private readonly CancellationTokenSource _stop = new();
+    private readonly ReceiverDiagnosticLog _diagnostics = new();
     private readonly string _fingerprint;
     private readonly Func<long> _monotonicMilliseconds;
     private long _sharedKeyPairingUntil;
@@ -66,7 +67,8 @@ public sealed partial class ReceiverHost : IAsyncDisposable
         return new(_store.Configured, _transport is not null, _paused, _fingerprint,
             Volatile.Read(ref _state), settings, _pairings.Values.Select(p => p.Request).ToArray(), _message,
             keyConfigured, NormalPairingDesktop && keyConfigured
-                ? (int)Math.Clamp((Interlocked.Read(ref _sharedKeyPairingUntil) - _monotonicMilliseconds() + 999) / 1000, 0, 300) : 0);
+                ? (int)Math.Clamp((Interlocked.Read(ref _sharedKeyPairingUntil) - _monotonicMilliseconds() + 999) / 1000, 0, 300) : 0,
+            _diagnostics.Snapshot());
     }
 
     private bool NormalPairingDesktop => _store.Configured && !Volatile.Read(ref _paused) &&
@@ -147,6 +149,7 @@ public sealed partial class ReceiverHost : IAsyncDisposable
                     if (allowRegistration) Interlocked.Exchange(ref _sharedKeyPairingUntil, _monotonicMilliseconds() + 300_000);
                     await RefreshStateAsync(ct).ConfigureAwait(false);
                     await RestartTransportAsync(ct).ConfigureAwait(false);
+                    if (allowRegistration) _diagnostics.Add("新しい操作元の登録待ちを開始しました（5分間）。");
                     break;
                 case ReceiverOperation.AllowSharedKeyPairing:
                     await RefreshBrokerAsync(ct).ConfigureAwait(false);
@@ -154,6 +157,7 @@ public sealed partial class ReceiverHost : IAsyncDisposable
                         return new(false, "登録済みの共通キーを使い、通常デスクトップの管理者設定から登録待ちを開始してください。", GetStatus());
                     Interlocked.Exchange(ref _sharedKeyPairingUntil, _monotonicMilliseconds() + 300_000);
                     _message = "同じ共通キーの操作元を5分間登録できます。";
+                    _diagnostics.Add(_message);
                     break;
                 case ReceiverOperation.Disable:
                     ClosePairingWindow();
@@ -161,6 +165,7 @@ public sealed partial class ReceiverHost : IAsyncDisposable
                     await StopTransportAsync().ConfigureAwait(false);
                     await RefreshStateAsync(ct).ConfigureAwait(false);
                     _message = "受信サービスを無効にしました。操作元として利用できます。";
+                    _diagnostics.Add(_message);
                     break;
                 case ReceiverOperation.Pause:
                 case ReceiverOperation.Resume:
@@ -168,6 +173,7 @@ public sealed partial class ReceiverHost : IAsyncDisposable
                     if (_paused) ClosePairingWindow();
                     await RefreshStateAsync(ct).ConfigureAwait(false);
                     if (_paused) await ReleaseAsync(ct).ConfigureAwait(false);
+                    _diagnostics.Add(_paused ? "入力の受信を停止しました。新規登録の受付も終了しました。" : "入力の受信を再開しました。");
                     break;
                 case ReceiverOperation.PairingDecision:
                     await RefreshBrokerAsync(ct).ConfigureAwait(false);
@@ -201,6 +207,10 @@ public sealed partial class ReceiverHost : IAsyncDisposable
         _transport = transport;
         transport.ConfirmPairingAsync = ConfirmPairingAsync;
         transport.StatusChanged += message => _message = message;
+        transport.ReceiverDiagnostic += (category, message) =>
+        {
+            if (ReferenceEquals(_transport, transport)) _diagnostics.Add(message, category);
+        };
         transport.PeerConnected += peer =>
         {
             if (!ReferenceEquals(_transport, transport)) return;
@@ -210,6 +220,7 @@ public sealed partial class ReceiverHost : IAsyncDisposable
         {
             if (!ReferenceEquals(_transport, transport)) return;
             _connected = false; Interlocked.Increment(ref _connectionGeneration); _ = ReleaseQuietlyAsync();
+            _diagnostics.Add("操作元との接続が切れました。");
         };
         transport.InputReceived += (peerId, input) =>
         {
@@ -224,8 +235,10 @@ public sealed partial class ReceiverHost : IAsyncDisposable
             var desktop = _state.Desktop.Screens.Length > 0 ? _state.Desktop : new DesktopInfo([new(0, 0, 1920, 1080)]);
             await transport.StartAsync(_settings, desktop, _stop.Token).ConfigureAwait(false);
         }
-        catch
+        catch (Exception e)
         {
+            if (e is not OperationCanceledException)
+                _diagnostics.Add($"通信を開始できませんでした ({e.GetType().Name})。");
             ClosePairingWindow();
             await StopTransportAsync().ConfigureAwait(false);
             throw;
@@ -248,10 +261,20 @@ public sealed partial class ReceiverHost : IAsyncDisposable
         // Possession of the common key never permits enrollment at boot, lock, or UAC.
         // Only a bounded window explicitly opened by an elevated local configuration can do so.
         await RefreshBrokerAsync(request.CancellationToken).ConfigureAwait(false);
-        if (!NormalPairingDesktop) return false;
+        if (!NormalPairingDesktop)
+        {
+            _diagnostics.Add("新しい操作元を登録できません。受信を再開し、接続先の通常デスクトップで登録待ちを開始してください。", "pairing-desktop");
+            return false;
+        }
         if (request.SharedKeyVerified)
-            return !string.IsNullOrEmpty(Volatile.Read(ref _settingsSnapshot).SharedKey) &&
+        {
+            bool accepted = !string.IsNullOrEmpty(Volatile.Read(ref _settingsSnapshot).SharedKey) &&
                 Interlocked.Read(ref _sharedKeyPairingUntil) > _monotonicMilliseconds();
+            _diagnostics.Add(accepted ? "共通キーを確認しました。新しい操作元の登録を許可します。"
+                : "新しい操作元を登録できません。管理者設定で「登録待ちを開始（5分）」を選んでください。",
+                accepted ? "pairing-accepted" : "pairing-closed");
+            return accepted;
+        }
         if (!string.IsNullOrEmpty(Volatile.Read(ref _settingsSnapshot).SharedKey)) return false;
         string id = Guid.NewGuid().ToString("N");
         var wait = new PairingWait(new(id, request.DeviceId, request.Name, request.Fingerprint),

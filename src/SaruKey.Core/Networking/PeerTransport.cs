@@ -62,6 +62,7 @@ public sealed partial class PeerTransport : IPeerTransport
     public event Action<string, ClipboardContent>? ClipboardReceived;
     public event Action<TransferProgress>? TransferProgressChanged;
     public event Action<string>? StatusChanged;
+    public event Action<string, string>? ReceiverDiagnostic;
     public event Action<string, ReceiverState>? PeerStateChanged;
     public Func<PairingRequest, Task<bool>>? ConfirmPairingAsync { get; set; }
     public string LocalFingerprint { get; }
@@ -109,13 +110,18 @@ public sealed partial class PeerTransport : IPeerTransport
             try
             {
                 if (string.IsNullOrWhiteSpace(settings.ControllerHost)) StartReceiverDiscovery(_stop.Token);
+                else ReportReceiverDiagnostic("manual", "手動接続モードです。操作元からの検索・IP指定には応答しません。");
                 Track(ReconnectLoopAsync(_stop.Token));
             }
             catch (Exception e)
             {
                 _discovery?.Dispose(); _discovery = null;
                 _stop.Cancel(); _stop.Dispose(); _stop = null;
-                if (e is SocketException) throw new IOException("接続先の検索用ポートを使用できません。このPCの別のSaruKeyやポート設定を確認して再開してください。", e);
+                if (e is SocketException socketError)
+                {
+                    ReportReceiverDiagnostic("bind-error", $"検索の待受を開始できません。UDP {settings.DiscoveryPort} ({socketError.SocketErrorCode})。");
+                    throw new IOException("接続先の検索用ポートを使用できません。このPCの別のSaruKeyやポート設定を確認して再開してください。", e);
+                }
                 throw;
             }
         }
@@ -315,6 +321,7 @@ public sealed partial class PeerTransport : IPeerTransport
         {
             Connection? connection = null;
             TcpClient? tcp = null;
+            string stage = "操作元からの接続依頼待ち";
             try
             {
                 var endpoint = automatic
@@ -324,8 +331,13 @@ public sealed partial class PeerTransport : IPeerTransport
                 tcp = new TcpClient { NoDelay = true };
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 timeout.CancelAfter(automatic ? TimeSpan.FromSeconds(15) : TimeSpan.FromMinutes(2));
+                stage = "操作元へのTCP接続";
+                ReportReceiverDiagnostic("tcp-start", $"操作元へのTCP接続を開始します。{(automatic ? endpoint.Host + ":" : "ポート ")}{endpoint.ControlPort}。");
                 await tcp.ConnectAsync(endpoint.Host, endpoint.ControlPort, timeout.Token).ConfigureAwait(false);
+                stage = "TLS・端末認証";
+                ReportReceiverDiagnostic("auth-start", "TCP接続が成立しました。TLS・端末認証を開始します。");
                 var authenticated = await AuthenticateAsync(tcp, false, "control", null, timeout.Token, endpoint).ConfigureAwait(false);
+                stage = "操作元からのPC番号割り当て";
                 var ready = await WireProtocol.ReadAsync(authenticated.Stream, timeout.Token).ConfigureAwait(false);
                 if (ready.Type != "ready" || ready.Slot is < 2 or > 4 || ready.Session?.Length != 64)
                     throw new InvalidDataException("Controller rejected the connection or assigned an invalid slot.");
@@ -339,17 +351,33 @@ public sealed partial class PeerTransport : IPeerTransport
                 SafeInvoke(PeerConnected, info);
                 SafeInvoke(PeerStateChanged, info.Id, connection.State);
                 Status($"{info.Name} にPC {ready.Slot} として接続しました。");
+                ReportReceiverDiagnostic("connected", $"認証が完了し、PC {ready.Slot} として接続しました。");
+                stage = "接続の維持";
                 Track(OpenBulkClientAsync(connection, ct));
                 await RunConnectionAsync(connection).ConfigureAwait(false);
             }
             catch (AuthenticationException e)
             {
                 _authenticationFailed = !automatic;
-                if (!ct.IsCancellationRequested) Status($"認証を中止しました: {e.GetBaseException().Message} 接続を再開するには、設定を確認して再度接続してください。");
+                if (!ct.IsCancellationRequested)
+                {
+                    ReportReceiverDiagnostic("auth-error", $"{stage}に失敗しました。両PCの共通キーと端末登録を確認してください。");
+                    Status($"認証を中止しました: {e.GetBaseException().Message} 接続を再開するには、設定を確認して再度接続してください。");
+                }
             }
             catch (Exception e) when (e is IOException or SocketException or OperationCanceledException or InvalidDataException or TimeoutException)
             {
-                if (!ct.IsCancellationRequested) Status($"接続できません: {e.GetBaseException().Message}");
+                if (!ct.IsCancellationRequested)
+                {
+                    var reason = e.GetBaseException() switch
+                    {
+                        SocketException socketError => socketError.SocketErrorCode.ToString(),
+                        OperationCanceledException or TimeoutException => "タイムアウト",
+                        Exception error => error.GetType().Name
+                    };
+                    ReportReceiverDiagnostic("tcp-error", $"{stage}に失敗しました ({reason})。");
+                    Status($"接続できません: {e.GetBaseException().Message}");
+                }
             }
             finally
             {
@@ -717,6 +745,7 @@ public sealed partial class PeerTransport : IPeerTransport
     }
 
     private void Status(string message) => SafeInvoke(StatusChanged, message);
+    private void ReportReceiverDiagnostic(string category, string message) => SafeInvoke(ReceiverDiagnostic, category, message);
     private static void SafeInvoke<T>(Action<T>? callback, T argument)
     {
         if (callback is null) return;

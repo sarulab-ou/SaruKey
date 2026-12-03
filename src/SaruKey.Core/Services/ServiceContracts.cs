@@ -14,9 +14,11 @@ public enum ReceiverOperation { Query, Configure, Pause, Resume, PairingDecision
 public sealed record PendingPairing(string Id, string DeviceId, string Name, string Fingerprint);
 public sealed record ReceiverRequest(ReceiverOperation Operation, AppSettings? Settings = null,
     string? PairingId = null, bool Approved = false, string? PeerId = null);
+public sealed record ReceiverLogEntry(long Sequence, DateTimeOffset Time, string Message);
+public sealed record ReceiverLogSnapshot(Guid ServiceInstance, ReceiverLogEntry[] Entries);
 public sealed record ReceiverStatus(bool Configured, bool Running, bool Paused, string Fingerprint,
     ReceiverState State, AppSettings? Settings, PendingPairing[] PendingPairings, string Message,
-    bool SharedKeyConfigured = false, int PairingSecondsRemaining = 0);
+    bool SharedKeyConfigured = false, int PairingSecondsRemaining = 0, ReceiverLogSnapshot? Diagnostics = null);
 public sealed record ReceiverResponse(bool Success, string Message, ReceiverStatus? Status = null);
 
 // Files cross the user/service boundary as bounded bytes, never as a privileged filesystem path.

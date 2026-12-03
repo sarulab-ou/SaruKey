@@ -1,4 +1,7 @@
 using System.Diagnostics;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
 using SaruKey.Core;
 using SaruKey.Core.Services;
 using SaruKey.Core.Updates;
@@ -14,6 +17,8 @@ internal sealed partial class MainForm
     private volatile ReceiverStatus? receiverStatus;
     private long receiverClipboardVersion, receiverPublishSequence, receiverClipboardEpoch, receiverClipboardGeneration;
     private bool receiverHadConfiguration, receiverConfigurationOpen;
+    private Guid receiverLogInstance;
+    private long receiverLogSequence;
 
     internal static Task<ReceiverResponse> ReceiverRequestAsync(ReceiverRequest request, CancellationToken ct = default) =>
         LocalPipeClient.RequestAsync<ReceiverRequest, ReceiverResponse>(ServicePaths.ReceiverPipe, request, ct, 1_048_576);
@@ -94,6 +99,7 @@ internal sealed partial class MainForm
         clipboard.Diagnostic += Log;
         clipboard.Changed += content => _ = PublishReceiverClipboardAsync(content);
         input.Start(false); clipboard.Start();
+        AppendLog("[接続先] このPCの現在のIPv4: " + ReceiverLocalAddresses(), DateTimeOffset.Now);
         receiverMonitor = Task.Run(async () =>
         {
             string previous = "";
@@ -108,6 +114,8 @@ internal sealed partial class MainForm
                         var message = value.Message + " " + value.State.Message;
                         Ui(async () =>
                         {
+                            if (token.IsCancellationRequested) return;
+                            AppendReceiverDiagnostics(value.Diagnostics);
                             if (!value.Configured && receiverHadConfiguration)
                             {
                                 receiverHadConfiguration = false;
@@ -128,8 +136,12 @@ internal sealed partial class MainForm
                 catch (Exception ex) when (ex is IOException or InvalidDataException or OperationCanceledException or UnauthorizedAccessException)
                 {
                     receiverStatus = null;
-                    if (!token.IsCancellationRequested && previous != "offline")
-                    { previous = "offline"; Log("受信サービスとの接続を待っています。"); }
+                    Ui(() =>
+                    {
+                        if (token.IsCancellationRequested || previous == "offline") return;
+                        previous = "offline";
+                        Log($"受信サービスとのローカル通信を確認できません ({ex.GetType().Name})。再確認します。");
+                    });
                 }
                 await Task.Delay(750, token);
             }
@@ -137,6 +149,37 @@ internal sealed partial class MainForm
         receiverClipboardMonitor = Task.Run(() => PollReceiverClipboardAsync(token), token);
         UpdateControls();
         await Task.CompletedTask;
+    }
+
+    private void AppendReceiverDiagnostics(ReceiverLogSnapshot? snapshot)
+    {
+        if (snapshot is null) return;
+        if (receiverLogInstance != snapshot.ServiceInstance)
+        {
+            receiverLogInstance = snapshot.ServiceInstance;
+            receiverLogSequence = 0;
+        }
+        foreach (var entry in snapshot.Entries)
+        {
+            if (entry.Sequence <= receiverLogSequence) continue;
+            AppendLog("[接続先] " + entry.Message, entry.Time);
+            receiverLogSequence = entry.Sequence;
+        }
+    }
+
+    private static string ReceiverLocalAddresses()
+    {
+        try
+        {
+            var addresses = NetworkInterface.GetAllNetworkInterfaces()
+                .Where(adapter => adapter.OperationalStatus == OperationalStatus.Up)
+                .SelectMany(adapter => adapter.GetIPProperties().UnicastAddresses)
+                .Select(address => address.Address)
+                .Where(address => address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(address))
+                .Distinct().Take(12).ToArray();
+            return addresses.Length == 0 ? "有効なIPv4が見つかりません。" : string.Join(", ", addresses.Select(address => address.ToString()));
+        }
+        catch (NetworkInformationException) { return "IPv4の一覧を取得できません。"; }
     }
 
     private WindowsInputBackend CreateReceiverInputMonitor()

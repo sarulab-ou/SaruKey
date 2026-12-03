@@ -143,9 +143,13 @@ internal sealed partial class MainForm : Form
     private void Log(string message) => Ui(() =>
     {
         status.Text = message;
-        if (log.TextLength > 30000) log.Text = log.Text[^16000..];
-        log.AppendText($"{DateTime.Now:HH:mm:ss}  {message}{Environment.NewLine}");
+        AppendLog(message, DateTimeOffset.Now);
     });
+    private void AppendLog(string message, DateTimeOffset time)
+    {
+        if (log.TextLength > 30000) log.Text = log.Text[^16000..];
+        log.AppendText($"{time.ToLocalTime():HH:mm:ss}  {message}{Environment.NewLine}");
+    }
     private void UpdateControls()
     {
         exitMenu.Text = trayExitMenu.Text = receiverSession != null ? "設定アプリを終了（受信は継続）" : "終了";

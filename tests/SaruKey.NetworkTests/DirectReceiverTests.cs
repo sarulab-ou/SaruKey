@@ -68,6 +68,8 @@ internal static class DirectReceiverTests
         int port = UdpPort();
         var receiverSettings = new AppSettings { Role = DeviceRole.Client, DeviceName = "Direct receiver", SharedKey = "Desk42", DiscoveryPort = port };
         await using var receiver = new PeerTransport(Path.Combine(root, "direct-receiver"));
+        var trace = new System.Collections.Concurrent.ConcurrentQueue<(string Category, string Message)>();
+        receiver.ReceiverDiagnostic += (category, message) => trace.Enqueue((category, message));
         int registrations = 0;
         receiver.ConfirmPairingAsync = request => { Interlocked.Increment(ref registrations); return Task.FromResult(request.SharedKeyVerified); };
         await receiver.StartAsync(receiverSettings, desktop, ct);
@@ -97,6 +99,15 @@ internal static class DirectReceiverTests
         check(registrations == 2 && receiverSettings.ControllerHost == "" && controllerSettings.ControllerHost == "" &&
             controllerSettings.TrustedDevices.Single().Fingerprint == receiver.LocalFingerprint,
             "direct connection retains enrollment recheck and certificate pinning without saving the address as a host setting");
+        await Until(() => trace.Any(entry => entry.Category == "connected"), ct);
+        var entries = trace.ToArray();
+        check(entries.Any(entry => entry.Category == "bind" && entry.Message.Contains($"UDP {port}", StringComparison.Ordinal)) &&
+            entries.Any(entry => entry.Category == "query" && entry.Message.Contains("127.0.0.1:", StringComparison.Ordinal)) &&
+            entries.Any(entry => entry.Category == "reply") && entries.Any(entry => entry.Category == "invite-key") &&
+            entries.Any(entry => entry.Category == "invite-ok") && entries.Any(entry => entry.Category == "tcp-start") &&
+            entries.Any(entry => entry.Category == "auth-start") &&
+            entries.All(entry => !entry.Message.Contains("Desk42", StringComparison.Ordinal) && !entry.Message.Contains("Wrong42", StringComparison.Ordinal)),
+            "receiver logs the actual UDP, key rejection and authenticated TCP stages without recording keys");
 
         // Broadcast lookup uses a deliberately different port, so only the remembered
         // one-IP hint can find this receiver during automatic reconnection.

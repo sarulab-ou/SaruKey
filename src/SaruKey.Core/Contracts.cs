@@ -76,6 +76,8 @@ public interface IPeerTransport : IAsyncDisposable
     event Action<string, ClipboardContent>? ClipboardReceived;
     event Action<TransferProgress>? TransferProgressChanged;
     event Action<string>? StatusChanged;
+    // Bounded set of diagnostic categories, with locally formatted messages.
+    event Action<string, string>? ReceiverDiagnostic;
     event Action<string, ReceiverState>? PeerStateChanged;
     Func<PairingRequest, Task<bool>>? ConfirmPairingAsync { get; set; }
     string LocalFingerprint { get; }
