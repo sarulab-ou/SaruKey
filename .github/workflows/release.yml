@@ -1,7 +1,8 @@
 name: Build Windows release
 on:
   push:
-    tags: ['v*']
+    # Prereleases use already validated assets and explicit manual publication.
+    tags: ['v*', '!v*-*']
   workflow_dispatch:
     inputs:
       version:
