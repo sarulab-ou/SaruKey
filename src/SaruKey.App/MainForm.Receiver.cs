@@ -20,6 +20,8 @@ internal sealed partial class MainForm
 
     private async Task ConfigureReceiverAsync()
     {
+        if (updaterBusy)
+        { Log("更新の処理中です。更新が完了してから管理者設定を開いてください。"); return; }
         if (receiverConfigurationOpen)
         { Log("接続先の管理者設定は既に開いています。設定後にそのウィンドウを閉じてください。"); return; }
         if (exiting || IsDisposed) return;

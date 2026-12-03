@@ -4,7 +4,28 @@ namespace SaruKey.App;
 
 internal sealed partial class MainForm
 {
-    private async Task DiscoverReceiversFromControllerAsync()
+    private async Task ConnectReceiverByAddressAsync()
+    {
+        if (discovering || busy || paused || receiverSession != null || role.SelectedIndex != 0) return;
+        using var dialog = new Form { Text = "IPアドレスで接続", Width = 540, Height = 230,
+            StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
+            MinimizeBox = false, MaximizeBox = false, Font = Font };
+        var explanation = new Label { Text = "接続先PCのIPv4アドレスを入力してください。\n接続先では共通キーを保存し、手動指定を空欄にして受信を開始します。",
+            Dock = DockStyle.Top, Height = 84, Padding = new(12) };
+        var address = new TextBox { Dock = DockStyle.Top, PlaceholderText = "例: 192.168.0.10", MaxLength = 64 };
+        var addressPanel = new Panel { Dock = DockStyle.Fill, Padding = new(12, 0, 12, 0) };
+        addressPanel.Controls.Add(address);
+        var find = new Button { Text = "接続先を確認", AutoSize = true, DialogResult = DialogResult.OK };
+        var cancel = new Button { Text = "キャンセル", AutoSize = true, DialogResult = DialogResult.Cancel };
+        var actions = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 48, Padding = new(12, 4, 12, 4) };
+        actions.Controls.AddRange([find, cancel]);
+        dialog.Controls.Add(addressPanel); dialog.Controls.Add(explanation); dialog.Controls.Add(actions);
+        dialog.AcceptButton = find; dialog.CancelButton = cancel;
+        dialog.Shown += (_, _) => address.Focus();
+        if (dialog.ShowDialog(this) == DialogResult.OK) await DiscoverReceiversFromControllerAsync(address.Text);
+    }
+
+    private async Task DiscoverReceiversFromControllerAsync(string? address = null)
     {
         if (discovering) return;
         discovering = true; UpdateControls();
@@ -17,11 +38,26 @@ internal sealed partial class MainForm
             if (string.IsNullOrWhiteSpace(settings.SharedKey))
             { Log("接続を停止して共通キーを入力し、接続先の管理者設定にも同じキーを登録してください。「生成」も利用できます。"); return; }
             var token = activeSession.Token;
-            Log("LAN内の接続先を探しています…");
-            var candidates = (await DiscoveryService.DiscoverReceiversAsync(settings.DiscoveryPort, token))
-                .Where(p => p.DeviceId != settings.DeviceId).ToArray();
+            DiscoveredReceiver[] candidates;
+            if (address is null)
+            {
+                Log("LAN内の接続先を探しています…");
+                candidates = (await DiscoveryService.DiscoverReceiversAsync(settings.DiscoveryPort, token))
+                    .Where(p => p.DeviceId != settings.DeviceId).ToArray();
+            }
+            else
+            {
+                Log("指定したIPアドレスの接続先を確認しています…");
+                var found = await DiscoveryService.DiscoverReceiverAtAsync(address, settings.DiscoveryPort, token);
+                candidates = found is not null && found.DeviceId != settings.DeviceId ? [found] : [];
+            }
             if (candidates.Length == 0)
-            { Log("接続先が見つかりません。接続先の管理者設定で「手動指定」を空欄にして受信を開始してください。両PCが同じLAN（プライベート／ドメイン）かも確認してください。"); return; }
+            {
+                Log(address is null
+                    ? "接続先が見つかりません。接続先の管理者設定で「手動指定」を空欄にして受信を開始してください。両PCが同じLAN（プライベート／ドメイン）かも確認してください。"
+                    : "指定したIPアドレスから応答がありません。接続先で「手動指定」を空欄にして受信を開始し、UDP " + settings.DiscoveryPort + " の通信許可とIPアドレスを確認してください。");
+                return;
+            }
 
             // Read the atomically saved snapshot, not the live transport's mutable assignments.
             var assignments = store.Load().SlotAssignments;
@@ -64,7 +100,9 @@ internal sealed partial class MainForm
             if (token.IsCancellationRequested || !ReferenceEquals(transport, activeTransport) || paused || input?.SessionAvailable != true) return;
             var selected = candidates[list.SelectedIndex];
             Log(selected.Name + " に接続しています…");
-            var result = await activeTransport.ConnectDiscoveredReceiverAsync(selected, slotNumber, token);
+            var result = address is null
+                ? await activeTransport.ConnectDiscoveredReceiverAsync(selected, slotNumber, token)
+                : await activeTransport.ConnectReceiverAtAsync(selected, slotNumber, token);
             Log(result.Message);
         }
         catch (OperationCanceledException) { }

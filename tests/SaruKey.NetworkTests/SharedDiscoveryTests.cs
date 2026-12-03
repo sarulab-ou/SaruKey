@@ -39,6 +39,7 @@ internal static class SharedDiscoveryTests
         var ct = run.Token;
         try
         {
+            await DirectReceiverTests.RunAsync(root, desktop, Check, ct);
             await DiscoveryBindRecoveryAsync(root, key, desktop, Check, ct);
             await using var receiver = new PeerTransport(Path.Combine(root, "receiver"));
             int enrollmentChecks = 0;

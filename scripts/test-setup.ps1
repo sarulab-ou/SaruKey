@@ -17,7 +17,9 @@ if (!$SkipCompilerCheck) {
     if ($LASTEXITCODE -ne 0) { throw 'Setup helper fixture build failed.' }
     foreach ($name in @('SaruKey.exe', 'SaruKey.Receiver.exe', 'SaruKey.Broker.exe', 'SaruKey.InputAgent.exe')) { Copy-Item -LiteralPath (Join-Path $fixture 'SaruKey.Setup.exe') -Destination (Join-Path $fixture $name) }
     $output = Join-Path $testRoot 'compiler-output'
-    & (Join-Path $PSScriptRoot 'build-installer.ps1') -PublishDirectory $fixture -SetupHelperDirectory $fixture -OutputDirectory $output -NsisPath $NsisPath
+    $resolvedCompiler = $null
+    & (Join-Path $PSScriptRoot 'build-installer.ps1') -PublishDirectory $fixture -SetupHelperDirectory $fixture -OutputDirectory $output -NsisPath $NsisPath -ResolvedCompilerPath ([ref]$resolvedCompiler)
     Write-Output 'PASS setup: machine-wide NSIS wrapper compiled; executable was not run.'
+    & (Join-Path $PSScriptRoot 'test-update-mode.ps1') -NsisPath $resolvedCompiler -OutputDirectory (Join-Path $testRoot 'update-mode')
 }
 Write-Output 'Real elevated install/service start/secure desktop/uninstall validation is deferred to an isolated Windows VM.'

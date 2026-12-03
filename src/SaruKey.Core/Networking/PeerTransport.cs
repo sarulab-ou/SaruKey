@@ -191,6 +191,7 @@ public sealed partial class PeerTransport : IPeerTransport
         catch (Exception e) when (e is OperationCanceledException or TimeoutException or IOException or SocketException) { }
         _connections.Clear(); _proposals.Clear(); _knownOffers.Clear(); _commands.Clear();
         _expectedReceivers.Clear(); while (_invitations.Reader.TryRead(out _)) { }
+        lock (_settingsLock) _directReceivers.Clear();
         _activeOffer = null; _version = 0; _pendingLocalTransfer = null;
         stop.Dispose(); _stop = null;
         Status("接続を終了しました。");

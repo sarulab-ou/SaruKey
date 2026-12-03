@@ -26,6 +26,7 @@ internal sealed partial class MainForm : Form
     private readonly CheckBox autoStart = new() { Text = "Windowsへのログイン時に起動する", AutoSize = true };
     private readonly Button start = new() { Text = "接続を開始", AutoSize = true };
     private readonly Button discover = new() { Text = "LAN内を探す", AutoSize = true };
+    private readonly Button connectByAddress = new() { Text = "IPアドレスで接続…", AutoSize = true };
     private readonly Button pause = new() { Text = "一時停止", AutoSize = true, Enabled = false };
     private readonly Button sendFile = new() { Text = "ファイルを送る…", AutoSize = true, Enabled = false };
     private readonly Label status = new() { Text = "停止中", Dock = DockStyle.Fill, AutoEllipsis = true, Padding = new(0, 8, 0, 0) };
@@ -91,7 +92,7 @@ internal sealed partial class MainForm : Form
         options.Controls.AddRange([clipboardEnabled, autoStart]);
         body.Controls.Add(options, 0, 6); body.SetColumnSpan(options, 2); body.RowStyles.Add(new(SizeType.Absolute, 66));
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true };
-        actions.Controls.AddRange([start, discover, pause, sendFile]); body.Controls.Add(actions, 0, 7); body.SetColumnSpan(actions, 2); body.RowStyles.Add(new(SizeType.Absolute, 45));
+        actions.Controls.AddRange([start, discover, connectByAddress, pause, sendFile]); body.Controls.Add(actions, 0, 7); body.SetColumnSpan(actions, 2); body.RowStyles.Add(new(SizeType.Absolute, 45));
         body.Controls.Add(computers, 0, 8); body.SetColumnSpan(computers, 2); body.RowStyles.Add(new(SizeType.Absolute, 88));
         body.Controls.Add(fingerprint, 0, 9); body.SetColumnSpan(fingerprint, 2); body.RowStyles.Add(new(SizeType.Absolute, 60));
         body.Controls.Add(status, 0, 10); body.SetColumnSpan(status, 2); body.RowStyles.Add(new(SizeType.Absolute, 38));
@@ -108,6 +109,7 @@ internal sealed partial class MainForm : Form
         pause.Click += (_, _) => TogglePause();
         sendFile.Click += async (_, _) => await SendFileAsync();
         discover.Click += async (_, _) => await DiscoverAsync();
+        connectByAddress.Click += async (_, _) => await ConnectReceiverByAddressAsync();
         updateMenu.Click += async (_, _) => await CheckUpdateAsync();
         var trayMenu = new ContextMenuStrip();
         trayMenu.Items.Add("設定を開く", null, (_, _) => ShowSettings());
@@ -155,6 +157,7 @@ internal sealed partial class MainForm : Form
         sharedKey.ReadOnly = !stopped;
         discover.Text = role.SelectedIndex == 0 ? "接続先を探す…" : "操作元を探す（従来方式）…";
         discover.Enabled = !discovering && !busy && !paused && receiverSession == null && (role.SelectedIndex == 0 || stopped);
+        connectByAddress.Enabled = !discovering && !busy && !paused && receiverSession == null && role.SelectedIndex == 0;
         start.Enabled = !busy; start.Text = receiverSession != null ? "受信を停止" : session == null ? "接続を開始" : "接続を停止";
         pause.Enabled = (session != null || receiverSession != null) && !busy;
         sendFile.Enabled = !busy && (receiverSession != null ? ReceiverClipboardAllowed() : session != null && !paused && settings.ClipboardEnabled);
@@ -509,6 +512,8 @@ internal sealed partial class MainForm : Form
     }
     private async Task CheckUpdateAsync()
     {
+        if (receiverConfigurationOpen)
+        { MessageBox.Show(this, "接続先の管理者設定画面を閉じてから更新してください。", "SaruKey — 更新"); return; }
         if (updaterBusy) return; updaterBusy = true; updateMenu.Enabled = false;
         using var cancellation = new CancellationTokenSource(); updateCancellation = cancellation;
         try
@@ -520,7 +525,7 @@ internal sealed partial class MainForm : Form
             { Log(result.Message); MessageBox.Show(this, result.Message, "SaruKey — 更新確認"); return; }
             var release = result.Release;
             var notes = release.ReleaseNotes.Length > 1800 ? release.ReleaseNotes[..1800] + "…" : release.ReleaseNotes;
-            if (MessageBox.Show(this, $"新しいバージョン {release.Version} があります。\n現在: {Version}\n\n{notes}\n\nインストーラをダウンロードして更新しますか？ 適用には管理者承認が必要です。", "SaruKey — 更新", MessageBoxButtons.YesNo, MessageBoxIcon.Information) != DialogResult.Yes) return;
+            if (MessageBox.Show(this, $"新しいバージョン {release.Version} があります。\n現在: {Version}\n\n{notes}\n\n更新しますか？ 管理者承認後に自動で更新し、SaruKeyを再起動します。", "SaruKey — 更新", MessageBoxButtons.YesNo, MessageBoxIcon.Information) != DialogResult.Yes) return;
             using var progressDialog = new Form { Text = "SaruKey — 更新をダウンロード", Width = 520, Height = 150, StartPosition = FormStartPosition.CenterParent, ControlBox = false };
             var progressLabel = new Label { Dock = DockStyle.Fill, Padding = new(16), Text = "ダウンロードを開始しています…" };
             var cancel = new Button { Dock = DockStyle.Bottom, Height = 36, Text = "キャンセル" }; cancel.Click += (_, _) => cancellation.Cancel();
@@ -540,6 +545,7 @@ internal sealed partial class MainForm : Form
             await ExitAsync();
         }
         catch (OperationCanceledException) { Log("更新をキャンセルしました。"); }
+        catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223) { Log("管理者承認をキャンセルしました。SaruKeyは終了していません。"); }
         catch (Exception ex) { Log("更新できません: " + ex.Message); MessageBox.Show(this, ex.Message, "SaruKey — 更新できません", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
         finally { updaterBusy = false; busy = false; updateCancellation = null; if (!IsDisposed) { updateMenu.Enabled = true; UpdateControls(); } }
     }
@@ -547,7 +553,8 @@ internal sealed partial class MainForm : Form
         "1. 操作元で「操作元（PC 1）」を選び、共通キーに自分で決めた英数字1〜12文字を入力します。「生成」も使えます。大文字・小文字は区別します。\n" +
         "2. 接続先で「設定 → 接続先サービスを設定・端末登録…」を開き、同じ共通キーを入力します。「手動指定」を空欄にして「保存して受信を開始」を選びます。\n" +
         "3. 接続先に「新しい操作元の登録待ち：残り…」が表示されたら、操作元の「接続先を探す」からPCと番号2〜4を選んで接続します。登録受付は5分間です。\n" +
-        "4. 登録済みのPCはLAN内で自動的に再発見・再接続します。\n\n" +
+        "4. 検索で見つからない場合は、操作元の「IPアドレスで接続…」に接続先のIPv4を入力し、PCと番号を選びます。pingだけでなく、SaruKeyのUDP/TCP通信が許可されている必要があります。\n" +
+        "5. 登録済みのPCはLAN内で自動的に再発見・再接続します。IP指定した接続先は接続を続けている間だけ記憶します。停止・アプリ再起動後は、検索できなければIPを再指定してください。\n\n" +
         "Ctrl + Alt + 1：操作元へ戻る\nCtrl + Alt + 2 / 3 / 4：各PCへ切替\n画面端からも切り替えられます。\n\n" +
         "文字・画像・単一ファイル（100MBまで）をコピーして別PCで貼り付けできます。ファイルは転送完了を待って貼り付けてください。\n\n" +
         "見つからない場合は、接続先の「手動指定」が空欄か、両PCが同じLANのプライベート／ドメインネットワークかを確認してください。TCP 47121・47122、検索はUDP 47123を使用します。\n\n" +

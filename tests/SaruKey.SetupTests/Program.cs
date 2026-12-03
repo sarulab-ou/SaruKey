@@ -55,4 +55,5 @@ FileTransaction.RemoveOwned(install);
 Check(!File.Exists(Path.Combine(install, "app.exe")) && !File.Exists(Path.Combine(install, "obsolete.dll")), "uninstall removes only owned payload files");
 Check(File.ReadAllText(Path.Combine(install, "unrelated.txt")) == "keep", "uninstall preserves unknown file and nonempty installation directory");
 count += CertificatePrivateKeyTests.Run();
+count += InteractiveAppRestartTests.Run();
 Console.WriteLine($"All {count} isolated setup assertions passed. Certificate fixtures used temporary CurrentUser keys only; no machine certificates, services, firewall or machine registry were changed.");

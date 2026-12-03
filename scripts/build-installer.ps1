@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory=$true)][string]$PublishDirectory,
     [Parameter(Mandatory=$true)][string]$OutputDirectory,
     [string]$NsisPath,
-    [string]$SetupHelperDirectory
+    [string]$SetupHelperDirectory,
+    [ref]$ResolvedCompilerPath
 )
 $ErrorActionPreference = 'Stop'
 $env:CI = 'true'
@@ -135,4 +136,5 @@ foreach ($command in @($bootstrapCreate, $bootstrapClean)) {
 $arguments = @('/V2', '/NOCD', "/DAPP_VERSION=$Version", "/DOUTPUT_FILE=$outputFile", "/DGENERATED_DIR=$buildDirectory", "/DBOOTSTRAP_ID=$bootstrapId", ('/DBOOTSTRAP_CREATE=' + (Escape-Nsis $bootstrapCreate)), ('/DBOOTSTRAP_CLEAN=' + (Escape-Nsis $bootstrapClean)), ('/DINSTALL_SIZE_KB=' + [math]::Ceiling($totalBytes / 1024)), (Join-Path $repositoryRoot 'installer\SaruKey.nsi'))
 & $compiler @arguments
 if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $outputFile -PathType Leaf)) { throw 'NSIS installer compilation failed.' }
+if ($null -ne $ResolvedCompilerPath) { $ResolvedCompilerPath.Value = $compiler }
 Write-Output $outputFile

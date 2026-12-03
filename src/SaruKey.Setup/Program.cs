@@ -38,7 +38,7 @@ internal static class Program
                 {
                     var index = Array.IndexOf(args, "--payload");
                     if (index < 0 || index + 1 >= args.Length) throw new ArgumentException("Missing payload directory.");
-                    Install(Path.GetFullPath(args[index + 1]), args.Contains("--desktop"), args.Contains("--enable-sas"));
+                    Install(Path.GetFullPath(args[index + 1]), args.Contains("--desktop"), args.Contains("--enable-sas"), args.Contains("--update"));
                 }
                 else Uninstall();
             }
@@ -47,11 +47,12 @@ internal static class Program
         }
         catch (Exception e) { Log(e.ToString()); Console.Error.WriteLine(e.Message); return 1; }
     }
-    private static void Install(string payloadRoot, bool desktop, bool enableSas)
+    private static void Install(string payloadRoot, bool desktop, bool enableSas, bool update)
     {
         using var services = new ServiceManager(InstallRoot);
         var registrations = new[] { services.Snapshot(ServiceManager.Broker), services.Snapshot(ServiceManager.Receiver) };
         var registry = MachineResources.ReadRegistration();
+        if (update && registry is null) throw new InvalidOperationException("更新対象のSaruKeyが見つかりません。初回はインストーラを通常起動してください。");
         MachineResources.VerifyRuntimeTree(InstallRoot);
         if (registry is null && Directory.Exists(InstallRoot) && Directory.EnumerateFileSystemEntries(InstallRoot).Any()) throw new InvalidOperationException("An unregistered nonempty installation directory already exists.");
         if (registry is not null)
@@ -113,7 +114,28 @@ internal static class Program
             foreach (var pair in linkBytes) Recover(() => { SafePaths.NoLinks(pair.Key); if (pair.Value is null) Integration.Shortcut(pair.Key, InstallRoot, false); else File.WriteAllBytes(pair.Key, pair.Value); });
             if (sasWritten) Recover(() => MachineResources.RestoreSasAttempt(DataRoot, sasBefore));
             foreach (var registration in registrations.Where(x => x.Exists && x.WasRunning)) Recover(() => services.Start(registration.Name));
+            // Restart the restored application only when every rollback step succeeded.
+            // The installer still reports the original failure and retains its log.
+            if (update && failures.Count == 1) RestartApplicationAfterUpdate(committed: false);
             throw new AggregateException("Setup failed. See the protected setup log and retained transaction backup.", failures);
+        }
+        // App restart is outside the install transaction: a missing Explorer shell
+        // must not roll back an already committed and healthy service update.
+        if (update) RestartApplicationAfterUpdate(committed: true);
+    }
+    private static void RestartApplicationAfterUpdate(bool committed)
+    {
+        try
+        {
+            InteractiveAppRestart.Restart(InstallRoot);
+            Log(committed ? "Updated application restarted as the desktop user." : "Restored application restarted as the desktop user.");
+        }
+        catch (Exception error)
+        {
+            Log("Application restart skipped; manual launch is required: " + error);
+            if (committed)
+                MessageBoxW(0, "更新は完了しましたが、SaruKeyを自動で開けませんでした。スタートメニューから起動してください。\n詳細: C:\\ProgramData\\SaruKey\\Setup\\setup.log",
+                    "SaruKey — 更新完了", 0x30);
         }
     }
     private static void Uninstall()
@@ -154,6 +176,8 @@ internal static class Program
         } while (DateTime.UtcNow < deadline);
         throw new InvalidOperationException("Exit SaruKey from the tray menu in every signed-in session, then retry setup.");
     }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int MessageBoxW(nint window, string text, string caption, uint type);
     private static async Task WaitReceiverHealth(ServiceManager services)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));

@@ -27,6 +27,8 @@ VIAddVersionKey /LANG=1033 "LegalCopyright" "SaruLab"
 Var SetupArguments
 Var BootstrapDir
 Var BootstrapOwned
+Var UpdateMode
+Var FailureReported
 !define MUI_ABORTWARNING
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_COMPONENTS
@@ -45,7 +47,49 @@ LangString SasOption ${LANG_JAPANESE} "サービスから Ctrl+Alt+Del の送信
 LangString SasOption ${LANG_ENGLISH} "Allow service Ctrl+Alt+Del requests (preserve existing restrictions)"
 LangString Failed ${LANG_JAPANESE} "セットアップに失敗しました。原因はログで確認してください。詳細: C:\ProgramData\SaruKey\Setup\setup.log"
 LangString Failed ${LANG_ENGLISH} "Setup failed. Check the log for the cause: C:\ProgramData\SaruKey\Setup\setup.log"
-!macro INIT PREFIX HELPER
+; Parse real Windows argument tokens, not substrings such as /UPDATE-extra.
+; /UPDATE is also understood by callers in previous application releases.
+Function InitializeUpdateMode
+  StrCpy $UpdateMode "0"
+  System::Call 'kernel32::GetCommandLineW() p .r0'
+  System::Call 'shell32::CommandLineToArgvW(p r0, *i .r1) p .r2'
+  StrCmp $2 0 invalid_arguments
+  StrCpy $3 1
+  argument_loop:
+    IntCmp $3 $1 arguments_done 0 arguments_done
+    IntOp $4 $3 * ${NSIS_PTR_SIZE}
+    IntOp $4 $4 + $2
+    System::Call '*$4(p .r5)'
+    System::Call 'kernel32::lstrcmpW(p r5, w "/UPDATE") i .r0'
+    StrCmp $0 0 0 +2
+      StrCpy $UpdateMode "1"
+    IntOp $3 $3 + 1
+    Goto argument_loop
+  arguments_done:
+  System::Call 'kernel32::LocalFree(p r2)'
+  StrCmp $UpdateMode "1" 0 done
+    SetSilent silent
+  done:
+    ClearErrors
+    Return
+  invalid_arguments:
+    SetErrors
+    Return
+FunctionEnd
+
+Function ReportInstallFailure
+  StrCmp $FailureReported "1" done
+  StrCpy $FailureReported "1"
+  ; Update callers exit after starting setup. A failure must remain visible even
+  ; though update mode skips all wizard pages.
+  StrCmp $UpdateMode "1" show
+  IfSilent done
+  show:
+    MessageBox MB_OK|MB_ICONSTOP "$(Failed)"
+  done:
+FunctionEnd
+
+!macro INIT PREFIX HELPER INSTALLER
 Function ${PREFIX}.onInit
   SetRegView 64
   SetShellVarContext all
@@ -54,7 +98,18 @@ Function ${PREFIX}.onInit
   StrCpy $LANGUAGE ${LANG_ENGLISH}
   StrCmp $0 17 0 +2
   StrCpy $LANGUAGE ${LANG_JAPANESE}
+  !if ${INSTALLER} == 1
+    Call InitializeUpdateMode
+    ${If} ${Errors}
+      Call ReportInstallFailure
+      SetErrorLevel 3
+      Quit
+    ${EndIf}
+  !endif
   ${IfNot} ${RunningX64}
+    !if ${INSTALLER} == 1
+      Call ReportInstallFailure
+    !endif
     SetErrorLevel 4
     Quit
   ${EndIf}
@@ -74,13 +129,20 @@ Function ${PREFIX}.onInit
   System::Call 'kernel32::CloseHandle(p r1)'
   StrCmp $4 0 owner_failed owner_ready
   owner_failed:
+    !if ${INSTALLER} == 1
+      Call ReportInstallFailure
+    !endif
     SetErrorLevel 6
     Quit
   owner_ready:
   ; Fixed machine path: /D cannot target an unrelated directory.
-  StrCmp $INSTDIR "$PROGRAMFILES64\SaruKey" +3
+  ${If} $INSTDIR != "$PROGRAMFILES64\SaruKey"
+    !if ${INSTALLER} == 1
+      Call ReportInstallFailure
+    !endif
     SetErrorLevel 3
     Quit
+  ${EndIf}
 FunctionEnd
 Function ${HELPER}CleanupBootstrap
   StrCmp $BootstrapOwned "1" 0 done
@@ -94,8 +156,19 @@ Function ${PREFIX}.onGUIEnd
   Call ${HELPER}CleanupBootstrap
 FunctionEnd
 !macroend
-!insertmacro INIT "" ""
-!insertmacro INIT "un" "un."
+!insertmacro INIT "" "" 1
+!insertmacro INIT "un" "un." 0
+Function .onInstSuccess
+  ; Silent mode does not invoke .onGUIEnd.
+  Call CleanupBootstrap
+  SetErrorLevel 0
+FunctionEnd
+Function .onInstFailed
+  ; Also covers extraction/write failures from the generated payload script.
+  Call CleanupBootstrap
+  Call ReportInstallFailure
+  SetErrorLevel 6
+FunctionEnd
 Section "$(CoreFiles)" CoreSection
   SectionIn RO
   StrCpy $BootstrapDir "$PROGRAMFILES64\SaruKey.Setup.${BOOTSTRAP_ID}"
@@ -115,6 +188,12 @@ Section "$(CoreFiles)" CoreSection
     SetErrorLevel 6
     Abort
   StrCpy $SetupArguments ""
+  ; Updates preserve the existing shortcut and SAS choices. These options are
+  ; offered only by a manually launched initial/install/maintenance wizard.
+  StrCmp $UpdateMode "1" 0 manual_options
+    StrCpy $SetupArguments "--update"
+    Goto options_ready
+  manual_options:
   SectionGetFlags 1 $0
   IntOp $0 $0 & ${SF_SELECTED}
   StrCmp $0 0 +2
@@ -123,6 +202,7 @@ Section "$(CoreFiles)" CoreSection
   IntOp $0 $0 & ${SF_SELECTED}
   StrCmp $0 0 +2
     StrCpy $SetupArguments "$SetupArguments --enable-sas"
+  options_ready:
   ; RequestExecutionLevel admin has already completed UAC before this helper
   ; can stage files, stop services, replace the installation, or change policy.
   ClearErrors
@@ -131,8 +211,7 @@ Section "$(CoreFiles)" CoreSection
   StrCmp $0 0 done
   failed:
     Call CleanupBootstrap
-    IfSilent +2
-      MessageBox MB_OK|MB_ICONSTOP "$(Failed)"
+    Call ReportInstallFailure
     SetErrorLevel 6
     Abort
   done:
