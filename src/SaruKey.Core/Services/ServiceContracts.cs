@@ -4,7 +4,7 @@ namespace SaruKey.Core.Services;
 public sealed record ReceiverState(long Epoch, bool Ready, bool SecureDesktop, bool ClipboardAvailable,
     bool SasAvailable, DesktopInfo Desktop, string Message)
 {
-    public static ReceiverState Unavailable(string message = "接続先の準備ができていません。") =>
+    public static ReceiverState Unavailable(string message = "slaveの準備ができていません。") =>
         new(0, false, false, false, false, new DesktopInfo([]), message);
 }
 

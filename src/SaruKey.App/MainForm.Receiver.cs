@@ -28,7 +28,7 @@ internal sealed partial class MainForm
         if (updaterBusy)
         { Log("更新の処理中です。更新が完了してから管理者設定を開いてください。"); return; }
         if (receiverConfigurationOpen)
-        { Log("接続先の管理者設定は既に開いています。設定後にそのウィンドウを閉じてください。"); return; }
+        { Log("slaveの管理者設定は既に開いています。設定後にそのウィンドウを閉じてください。"); return; }
         if (exiting || IsDisposed) return;
         receiverConfigurationOpen = true;
         try
@@ -37,14 +37,13 @@ internal sealed partial class MainForm
                 { UseShellExecute = true, Verb = "runas" };
             startInfo.ArgumentList.Add("--configure-receiver");
             startInfo.ArgumentList.Add("--receiver-defaults");
-            startInfo.ArgumentList.Add(new ReceiverConfigurationDefaults(deviceName.Text, host.Text,
-                Math.Clamp(slot.SelectedIndex + 2, 2, 4), clipboardEnabled.Checked,
+            startInfo.ArgumentList.Add(new ReceiverConfigurationDefaults(deviceName.Text, clipboardEnabled.Checked,
                 settings.ControlPort, settings.BulkPort, settings.DiscoveryPort).Encode());
             using var administrator = Process.Start(startInfo) ?? throw new IOException("管理者設定を起動できませんでした。");
             await administrator.WaitForExitAsync();
             if (exiting || IsDisposed) return;
             if (session != null)
-            { Log("管理者設定を閉じました。操作元としての接続を継続しています。"); return; }
+            { Log("管理者設定を閉じました。masterとしての接続を継続しています。"); return; }
             await TryAttachConfiguredReceiverAsync(reportUnconfigured: true);
         }
         catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223) { Log("管理者設定をキャンセルしました。"); }
@@ -81,8 +80,8 @@ internal sealed partial class MainForm
         settings.Role = DeviceRole.Client;
         settings.DeviceName = machine.DeviceName; settings.ControllerHost = machine.ControllerHost;
         settings.ClientSlot = machine.ClientSlot; settings.ClipboardEnabled = machine.ClipboardEnabled;
-        deviceName.Text = machine.DeviceName; host.Text = machine.ControllerHost;
-        role.SelectedIndex = 1; slot.SelectedIndex = machine.ClientSlot - 2;
+        deviceName.Text = machine.DeviceName;
+        role.SelectedIndex = 1;
         clipboardEnabled.Checked = machine.ClipboardEnabled;
         signedTcp.Checked = machine.UseSignedTcp;
     }
@@ -100,7 +99,7 @@ internal sealed partial class MainForm
         clipboard.Diagnostic += Log;
         clipboard.Changed += content => _ = PublishReceiverClipboardAsync(content);
         input.Start(false); clipboard.Start();
-        AppendLog("[接続先] このPCの現在のIPv4: " + ReceiverLocalAddresses(), DateTimeOffset.Now);
+        AppendLog("[slave] このPCの現在のIPv4: " + ReceiverLocalAddresses(), DateTimeOffset.Now);
         receiverMonitor = Task.Run(async () =>
         {
             string previous = "";
@@ -112,6 +111,7 @@ internal sealed partial class MainForm
                     receiverStatus = response.Status;
                     if (response.Status is { } value)
                     {
+                        var observedAt = DateTimeOffset.UtcNow;
                         var message = value.Message + " " + value.State.Message;
                         Ui(async () =>
                         {
@@ -129,7 +129,7 @@ internal sealed partial class MainForm
                             ApplyReceiverSettings(value);
                             fingerprint.Text = "受信サービスの指紋: " + value.Fingerprint;
                             tray.Text = value.Paused ? "SaruKey — 受信を停止中" : "SaruKey — 受信サービス接続中";
-                            if (previous != message) { Log(message); previous = message; }
+                            if (previous != message) { Log(message, observedAt); previous = message; }
                             UpdateControls(); RefreshComputers();
                         });
                     }
@@ -163,7 +163,7 @@ internal sealed partial class MainForm
         foreach (var entry in snapshot.Entries)
         {
             if (entry.Sequence <= receiverLogSequence) continue;
-            AppendLog("[接続先] " + entry.Message, entry.Time);
+            AppendLog("[slave] " + entry.Message, entry.Time);
             receiverLogSequence = entry.Sequence;
         }
     }
@@ -317,7 +317,7 @@ internal sealed partial class MainForm
         var current = transport;
         string? target;
         lock (routeGate) target = router?.ActiveSlot is > 1 ? router.Devices.FirstOrDefault(d => d.Slot == router.ActiveSlot)?.Id : null;
-        if (current == null || target == null || paused) { Log("操作する接続先PCを選んでください。"); return; }
+        if (current == null || target == null || paused) { Log("操作するslaveを選んでください。"); return; }
         try
         {
             var result = await current.RequestSecureAttentionAsync(target, session?.Token ?? CancellationToken.None);

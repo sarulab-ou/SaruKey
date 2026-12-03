@@ -46,19 +46,19 @@ public sealed class ReceiverSettingsStore
     public static AppSettings ApplyConfiguration(AppSettings existing, AppSettings requested)
     {
         var sharedKey = SharedConnectionKey.Normalize(requested.SharedKey);
-        var controllerHost = requested.ControllerHost?.Trim() ?? "";
+        if (sharedKey.Length == 0) throw new ArgumentException("masterと同じ共通キーを設定してください。");
         if (string.IsNullOrWhiteSpace(requested.DeviceName) || requested.DeviceName.Length > 128 || requested.DeviceName.Any(char.IsControl) ||
-            controllerHost.Length > 253 || controllerHost.Any(char.IsControl) || (controllerHost.Length == 0 && sharedKey.Length == 0) ||
-            requested.ClientSlot is < 2 or > 4 || requested.ControlPort is < 1024 or > 65535 || requested.BulkPort is < 1024 or > 65535 ||
+            requested.ControlPort is < 1024 or > 65535 || requested.BulkPort is < 1024 or > 65535 ||
             requested.DiscoveryPort is < 1024 or > 65535 || requested.ControlPort == requested.BulkPort)
-            throw new ArgumentException("PC名、共通キーまたは操作元、PC番号、ポートを確認してください。");
+            throw new ArgumentException("PC名とポートを確認してください。");
         var result = Clone(existing);
         result.Role = DeviceRole.Client;
         result.DeviceName = requested.DeviceName;
-        result.ControllerHost = controllerHost;
+        result.ControllerHost = "";
         result.SharedKey = sharedKey;
         result.UseSignedTcp = requested.UseSignedTcp;
-        result.ClientSlot = requested.ClientSlot;
+        // The authenticated assignment from master is the only way to change this number.
+        result.ClientSlot = Math.Clamp(existing.ClientSlot, 2, 4);
         result.ControlPort = requested.ControlPort;
         result.BulkPort = requested.BulkPort;
         result.DiscoveryPort = requested.DiscoveryPort;

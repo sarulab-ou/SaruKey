@@ -80,7 +80,7 @@ public sealed partial class PeerTransport : IPeerTransport
             throw new ArgumentException("Use distinct control/bulk ports between 1024 and 65535.");
         _sharedKey = SharedConnectionKey.Normalize(settings.SharedKey);
         if (settings.Role == DeviceRole.Client && (settings.ClientSlot is < 2 or > 4 || string.IsNullOrWhiteSpace(settings.ControllerHost) && _sharedKey.Length == 0))
-            throw new ArgumentException("接続先には共通キー、または操作元のアドレスとPC番号2〜4が必要です。");
+            throw new ArgumentException("slaveには共通キー、またはmasterのアドレスとPC番号2〜4が必要です。");
         WireProtocol.ValidateIdentity(new() { Type = "hello", Id = settings.DeviceId, Name = settings.DeviceName, Desktop = desktop });
         _settings = settings;
         _desktop = desktop;
@@ -111,7 +111,7 @@ public sealed partial class PeerTransport : IPeerTransport
             try
             {
                 if (string.IsNullOrWhiteSpace(settings.ControllerHost)) StartReceiverDiscovery(_stop.Token);
-                else ReportReceiverDiagnostic("manual", "手動接続モードです。操作元からの検索・IP指定には応答しません。");
+                else ReportReceiverDiagnostic("manual", "手動接続モードです。masterからの検索・IP指定には応答しません。");
                 Track(ReconnectLoopAsync(_stop.Token));
             }
             catch (Exception e)
@@ -121,7 +121,7 @@ public sealed partial class PeerTransport : IPeerTransport
                 if (e is SocketException socketError)
                 {
                     ReportReceiverDiagnostic("bind-error", $"検索の待受を開始できません。UDP {settings.DiscoveryPort} ({socketError.SocketErrorCode})。");
-                    throw new IOException("接続先の検索用ポートを使用できません。このPCの別のSaruKeyやポート設定を確認して再開してください。", e);
+                    throw new IOException("slaveの検索用ポートを使用できません。このPCの別のSaruKeyやポート設定を確認して再開してください。", e);
                 }
                 throw;
             }
@@ -198,7 +198,7 @@ public sealed partial class PeerTransport : IPeerTransport
         catch (Exception e) when (e is OperationCanceledException or TimeoutException or IOException or SocketException) { }
         _connections.Clear(); _proposals.Clear(); _knownOffers.Clear(); _commands.Clear();
         _expectedReceivers.Clear(); while (_invitations.Reader.TryRead(out _)) { }
-        lock (_settingsLock) _directReceivers.Clear();
+        lock (_settingsLock) _receiverHints.Clear();
         _activeOffer = null; _version = 0; _pendingLocalTransfer = null;
         stop.Dispose(); _stop = null;
         Status("接続を終了しました。");
@@ -274,7 +274,7 @@ public sealed partial class PeerTransport : IPeerTransport
             lock (_peersLock)
             {
                 if (_connections.ContainsKey(hello.Id!)) throw new IOException("This device is already connected.");
-                slot = AssignSlot(hello.Id!, hello.Slot);
+                slot = AssignSlot(hello.Id!);
                 connection = new Connection(new(hello.Id!, hello.Name!, slot, hello.Desktop!), authenticated.Fingerprint,
                     Convert.ToHexString(RandomNumberGenerator.GetBytes(32)), tcp, stream, ct)
                     { SharingEnabled = hello.ClipboardEnabled, State = hello.State! };
@@ -300,11 +300,20 @@ public sealed partial class PeerTransport : IPeerTransport
         }
     }
 
-    private int AssignSlot(string id, int requested)
+    private int AssignSlot(string id)
     {
         lock (_settingsLock)
         {
-            int slot = _settings.SlotAssignments.TryGetValue(id, out int saved) ? saved : requested;
+            int slot;
+            if (_settings.SlotAssignments.TryGetValue(id, out int saved)) slot = saved;
+            else if (_expectedReceivers.TryGetValue(id, out var selected)) slot = selected.Slot;
+            else
+            {
+                // Old manual clients can still connect, but their proposed slot is not authoritative.
+                slot = Enumerable.Range(2, 3).FirstOrDefault(number => !_settings.SlotAssignments.ContainsValue(number) &&
+                    !_connections.Values.Any(peer => peer.Info.Slot == number));
+                if (slot == 0) throw new IOException("masterに空いているPC番号がありません。");
+            }
             if (slot is < 2 or > 4) throw new InvalidDataException("Client slot must be 2, 3, or 4.");
             if (_settings.SlotAssignments.Any(p => p.Key != id && p.Value == slot) ||
                 _connections.Values.Any(p => p.Info.Id != id && p.Info.Slot == slot))
@@ -323,23 +332,23 @@ public sealed partial class PeerTransport : IPeerTransport
         {
             Connection? connection = null;
             TcpClient? tcp = null;
-            string stage = "操作元からの接続依頼待ち";
+            string stage = "masterからの接続依頼待ち";
             try
             {
                 var endpoint = automatic
                     ? await _invitations.Reader.ReadAsync(ct).ConfigureAwait(false)
                     : new InvitedController(_settings.ControllerHost, _settings.ControlPort, _settings.BulkPort, "", "", _settings.ClientSlot);
-                Status(automatic ? "操作元からの接続要求を確認しています…" : $"{endpoint.Host} に接続しています…");
+                Status(automatic ? "masterからの接続要求を確認しています…" : $"{endpoint.Host} に接続しています…");
                 tcp = new TcpClient { NoDelay = true };
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 timeout.CancelAfter(automatic ? TimeSpan.FromSeconds(15) : TimeSpan.FromMinutes(2));
-                stage = "操作元へのTCP接続";
-                ReportReceiverDiagnostic("tcp-start", $"操作元へのTCP接続を開始します。{(automatic ? endpoint.Host + ":" : "ポート ")}{endpoint.ControlPort}。");
+                stage = "masterへのTCP接続";
+                ReportReceiverDiagnostic("tcp-start", $"masterへのTCP接続を開始します。{(automatic ? endpoint.Host + ":" : "ポート ")}{endpoint.ControlPort}。");
                 await tcp.ConnectAsync(endpoint.Host, endpoint.ControlPort, timeout.Token).ConfigureAwait(false);
                 stage = _settings.UseSignedTcp ? "平文TCPの端末認証" : "TLS・端末認証";
                 ReportReceiverDiagnostic("auth-start", $"TCP接続が成立しました。{stage}を開始します。");
                 var authenticated = await AuthenticateAsync(tcp, false, "control", null, timeout.Token, endpoint).ConfigureAwait(false);
-                stage = "操作元からのPC番号割り当て";
+                stage = "masterからのPC番号割り当て";
                 var ready = await WireProtocol.ReadAsync(authenticated.Stream, timeout.Token).ConfigureAwait(false);
                 if (ready.Type != "ready" || ready.Slot is < 2 or > 4 || ready.Session?.Length != 64)
                     throw new InvalidDataException("Controller rejected the connection or assigned an invalid slot.");
@@ -526,7 +535,7 @@ public sealed partial class PeerTransport : IPeerTransport
             (server && hello.Slot is < 2 or > 4) || (!server && hello.Slot != 1))
             throw new AuthenticationException("Invalid peer role or connection channel.");
         if (endpoint is { Id.Length: > 0 } && (hello.Id != endpoint.Id || !WireProtocol.SameFingerprint(fingerprint, endpoint.Fingerprint)))
-            throw new AuthenticationException("検索で選択した操作元とTLS接続の識別情報が一致しません。");
+            throw new AuthenticationException("検索で選択したmasterとTLS接続の識別情報が一致しません。");
 
         bool sharedKeyVerified = false;
         if (_sharedKey.Length != 0 || hello.KeyNonce is not null)
@@ -565,7 +574,7 @@ public sealed partial class PeerTransport : IPeerTransport
             else if (channel == "control" && sharedKeyVerified && server)
             {
                 accepted = _expectedReceivers.TryGetValue(hello.Id!, out var expected) &&
-                    expected.Expires >= Environment.TickCount64 && expected.Slot == hello.Slot &&
+                    expected.AllowEnrollment && expected.Expires >= Environment.TickCount64 && expected.Slot == hello.Slot &&
                     WireProtocol.SameFingerprint(expected.Fingerprint, fingerprint);
                 if (accepted) enrollmentPermit = expected;
                 newTrust = accepted;
@@ -580,7 +589,7 @@ public sealed partial class PeerTransport : IPeerTransport
                     if (earlyAnswer.Type != "auth" || !earlyAnswer.Accepted)
                     {
                         decisionCancellation.Cancel();
-                        throw new AuthenticationException("接続先でペアリングが承認されませんでした。");
+                        throw new AuthenticationException("slaveでペアリングが承認されませんでした。");
                     }
                 }
                 try { accepted = await localDecision.ConfigureAwait(false); }
@@ -606,7 +615,7 @@ public sealed partial class PeerTransport : IPeerTransport
                 // the service's administrative/desktop gate before persisting a pin.
                 if (sharedKeyVerified && !server && (ConfirmPairingAsync is null ||
                     !await ConfirmPairingAsync(new(hello.Id!, hello.Name!, fingerprint, ct, true)).ConfigureAwait(false)))
-                    throw new AuthenticationException("接続先の登録受付が終了しました。通常デスクトップで受付を開き直してください。");
+                    throw new AuthenticationException("slaveの登録受付が終了しました。通常デスクトップで受付を開き直してください。");
                 ct.ThrowIfCancellationRequested();
                 lock (_settingsLock)
                 {
@@ -696,7 +705,7 @@ public sealed partial class PeerTransport : IPeerTransport
                         throw new InvalidDataException("Invalid clipboard proposal.");
                     if (!_settings.ClipboardEnabled || !LocalClipboardAvailable || !ClipboardAvailable(connection.State) || message.Offer.OriginEpoch != connection.State.Epoch)
                     {
-                        connection.Enqueue(new() { Type = "offer-rejected", Id = message.Offer.TransferId, Error = "操作元PCのクリップボード・ファイル共有は無効です。" });
+                        connection.Enqueue(new() { Type = "offer-rejected", Id = message.Offer.TransferId, Error = "masterPCのクリップボード・ファイル共有は無効です。" });
                         break;
                     }
                     await GrantOfferAsync(message.Offer, connection.Token).ConfigureAwait(false);

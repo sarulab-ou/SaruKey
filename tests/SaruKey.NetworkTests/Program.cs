@@ -15,7 +15,7 @@ string root = Path.Combine(Path.GetTempPath(), "SaruKeyNetworkTests-" + Guid.New
 Directory.CreateDirectory(root);
 var desktop = new DesktopInfo([new(-1920, 0, 1920, 1080), new(0, 0, 2560, 1440, 1.5)]);
 var serverSettings = new AppSettings { Role = DeviceRole.Controller, DeviceName = "Controller", ControlPort = FreePort(), BulkPort = FreePort(), DiscoveryPort = FreePort() };
-var aSettings = Settings(DeviceRole.Client, "Client A", 2);
+var aSettings = Settings(DeviceRole.Client, "Client A", 4);
 var bSettings = Settings(DeviceRole.Client, "Client B", 3);
 var cSettings = Settings(DeviceRole.Client, "Client C", 4);
 await using var server = new PeerTransport(Path.Combine(root, "server"));
@@ -48,7 +48,8 @@ try
     await c.SetReceiverStateAsync(new(2, true, false, true, false, desktop, "normal"));
     await Until(() => server.PeerStates[cSettings.DeviceId].Ready);
     Check(approvals == 6, "initial pairing requires bilateral approval for all three clients");
-    Check(serverSettings.SlotAssignments.Count == 3 && serverSettings.TrustedDevices.Count == 3, "identity and slots are persisted in settings");
+    Check(serverSettings.SlotAssignments.Count == 3 && serverSettings.TrustedDevices.Count == 3 &&
+        serverSettings.SlotAssignments[aSettings.DeviceId] == 2, "master allocates and persists slots independently of a legacy client proposal");
 
     await AttemptExtraBulk(a, "stale", "stale bulk channel cannot disconnect the active input session");
     await AttemptExtraBulk(a, "duplicate", "duplicate bulk channel cannot disconnect the active input session");

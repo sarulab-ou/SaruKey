@@ -66,7 +66,7 @@ internal sealed class BrokerHost
         }
         if (!state.Ready || active == null || request.Epoch <= 0 || request.Epoch != state.Epoch ||
             session != DesktopNative.ActiveConsoleSessionId)
-            return new(false, "接続先の入力状態が変更されました。", state);
+            return new(false, "slaveの入力状態が変更されました。", state);
         try
         {
             if (request.Operation == BrokerOperation.Heartbeat)
@@ -133,7 +133,7 @@ internal sealed class BrokerHost
             var activation = await active.CallAsync(new(AgentOperation.Activate, epoch), ct).ConfigureAwait(false);
             if (!activation.Success) { active = null; return; }
             bool secure = safety.IsSecure(active.DesktopName);
-            state = new(epoch, true, secure, !secure, SystemAgentLauncher.ServicesMaySendSas(), status.Desktop, secure ? "保護されたデスクトップに接続しています。" : "接続先を操作できます。");
+            state = new(epoch, true, secure, !secure, SystemAgentLauncher.ServicesMaySendSas(), status.Desktop, secure ? "保護されたデスクトップに接続しています。" : "slaveを操作できます。");
             lease.Reset(epoch);
         }
         else if (state.SasAvailable != SystemAgentLauncher.ServicesMaySendSas()) state = state with { SasAvailable = SystemAgentLauncher.ServicesMaySendSas() };

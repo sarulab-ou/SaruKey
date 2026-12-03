@@ -52,7 +52,7 @@ public sealed partial class PeerTransport
             _discovery = new UdpClient(new IPEndPoint(IPAddress.Any, _settings.DiscoveryPort));
             Track(RespondToDiscoveryAsync(_discovery, ct));
         }
-        catch (SocketException) { Status("操作元の検索応答を開始できません。操作元から接続先を検索する機能は引き続き利用できます。"); }
+        catch (SocketException) { Status("masterの検索応答を開始できません。masterからslaveを検索する機能は引き続き利用できます。"); }
     }
 
     private async Task RespondToDiscoveryAsync(UdpClient socket, CancellationToken ct)

@@ -42,7 +42,7 @@ internal static class SignedTcpTests
         var controllerSettings = new AppSettings
         {
             Role = DeviceRole.Controller, UseSignedTcp = true, SharedKey = "Clear42",
-            ControlPort = TcpPort(), BulkPort = TcpPort(), DiscoveryPort = port
+            ControlPort = TcpPort(), BulkPort = TcpPort(), DiscoveryPort = UdpPort()
         };
         var receiverSettings = new AppSettings
         {
@@ -73,7 +73,9 @@ internal static class SignedTcpTests
         await controller.StartAsync(controllerSettings, desktop, ct);
         var selected = await DiscoveryService.DiscoverReceiverAtAsync("127.0.0.1", port, ct)
             ?? throw new Exception("Signed TCP receiver did not answer the search");
-        var result = await controller.ConnectReceiverAtAsync(selected, 2, ct);
+        // Even a regular selection should remember the verified endpoint for
+        // a later slot shortcut, without relying on the LAN broadcast port.
+        var result = await controller.ConnectDiscoveredReceiverAsync(selected, 2, ct);
         if (result.Success) await receiverConnected.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
         check(result.Success && controllerSettings.TrustedDevices.Single().Fingerprint == receiver.LocalFingerprint &&
             receiverSettings.TrustedDevices.Single().Fingerprint == controller.LocalFingerprint,
@@ -92,6 +94,38 @@ internal static class SignedTcpTests
         var content = await clipboard.Task.WaitAsync(TimeSpan.FromSeconds(8), ct);
         check(content.FilePath is { } path && (await File.ReadAllBytesAsync(path, ct)).SequenceEqual(data),
             "signed TCP also authenticates a multi-record file on the bulk connection");
+
+        var disconnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        controller.PeerDisconnected += id => { if (id == receiverId) disconnected.TrySetResult(); };
+        await receiver.StopAsync();
+        await disconnected.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        int enrollmentAttempts = 0;
+        receiver.ConfirmPairingAsync = _ => { Interlocked.Increment(ref enrollmentAttempts); return Task.FromResult(false); };
+        var preparing = state with { Epoch = state.Epoch + 1, Ready = false, SecureDesktop = true, ClipboardAvailable = false };
+        await receiver.SetReceiverStateAsync(preparing, ct);
+        await receiver.StartAsync(receiverSettings, desktop, ct);
+
+        var connectedAgain = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        controller.PeerConnected += peer => { if (peer.Id == receiverId) connectedAgain.TrySetResult(); };
+        await controller.ReconnectRegisteredReceiverAsync(2, ct);
+        await connectedAgain.Task.WaitAsync(TimeSpan.FromSeconds(4), ct);
+        check(controller.GetRegisteredReceiver(2)?.Id == receiverId && !controller.PeerStates[receiverId].Ready,
+            "registered slot reconnects on demand while the protected desktop is still preparing");
+
+        var secure = preparing with { Epoch = preparing.Epoch + 1, Ready = true };
+        var secureReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        controller.PeerStateChanged += (id, value) =>
+        {
+            if (id == receiverId && value is { Ready: true, SecureDesktop: true }) secureReady.TrySetResult();
+        };
+        var secureInput = new TaskCompletionSource<InputEvent>(TaskCreationOptions.RunContinuationsAsynchronously);
+        receiver.InputReceived += (_, value) => { if (value.Code == 46) secureInput.TrySetResult(value); };
+        await receiver.SetReceiverStateAsync(secure, ct);
+        await secureReady.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await controller.SendInputAsync(receiverId, new(InputKind.KeyDown, Code: 46, ReceiverEpoch: secure.Epoch), ct);
+        check((await secureInput.Task.WaitAsync(TimeSpan.FromSeconds(5), ct)).ReceiverEpoch == secure.Epoch &&
+            enrollmentAttempts == 0 && controller.Peers.Single().Slot == 2,
+            "reconnected receiver accepts input at the new protected-desktop epoch without re-enrollment");
     }
 
     private static int TcpPort()
@@ -99,5 +133,11 @@ internal static class SignedTcpTests
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         return ((IPEndPoint)listener.LocalEndpoint).Port;
+    }
+
+    private static int UdpPort()
+    {
+        using var socket = new UdpClient(0);
+        return ((IPEndPoint)socket.Client.LocalEndPoint!).Port;
     }
 }

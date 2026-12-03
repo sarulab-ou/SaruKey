@@ -52,7 +52,7 @@ public sealed partial class PeerTransport
             if (_settings.Role == DeviceRole.Client)
             {
                 _activeOffer = null;
-                foreach (var proposal in _proposals.Values) proposal.TrySetException(new IOException("操作元のデスクトップが変わったため共有を中止しました。"));
+                foreach (var proposal in _proposals.Values) proposal.TrySetException(new IOException("masterのデスクトップが変わったため共有を中止しました。"));
             }
             else if (offer?.OriginId == peer.Info.Id)
             {
@@ -69,11 +69,11 @@ public sealed partial class PeerTransport
 
     public async Task<RemoteCommandResult> RequestSecureAttentionAsync(string peerId, CancellationToken cancellationToken = default)
     {
-        if (_settings.Role != DeviceRole.Controller) return new(false, "操作元からのみ実行できます。");
+        if (_settings.Role != DeviceRole.Controller) return new(false, "masterからのみ実行できます。");
         if (!_connections.TryGetValue(peerId, out var peer) || !peer.State.Ready)
-            return new(false, "接続先が未接続か、入力の準備ができていません。");
+            return new(false, "slaveが未接続か、入力の準備ができていません。");
         if (!peer.State.SasAvailable)
-            return new(false, "接続先のWindowsでサービスからのCtrl+Alt+Delete送信が許可されていません。管理者に送信許可ポリシーを確認してください。");
+            return new(false, "slaveのWindowsでサービスからのCtrl+Alt+Delete送信が許可されていません。管理者に送信許可ポリシーを確認してください。");
         string id = Guid.NewGuid().ToString("N");
         string key = peerId + ":" + id;
         var completion = new TaskCompletionSource<RemoteCommandResult>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -97,7 +97,7 @@ public sealed partial class PeerTransport
             {
                 var state = Volatile.Read(ref _receiverState)!;
                 result = !state.Ready || !state.SasAvailable || state.Epoch != message.Epoch || SecureAttentionHandler is null
-                    ? new(false, "接続先の状態が変わったか、この操作を利用できません。")
+                    ? new(false, "slaveの状態が変わったか、この操作を利用できません。")
                     : await SecureAttentionHandler(message.Epoch, connection.Token).ConfigureAwait(false);
             }
             catch (Exception e) when (e is not OperationCanceledException) { result = new(false, e.Message); }

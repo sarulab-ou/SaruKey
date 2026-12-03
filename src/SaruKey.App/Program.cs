@@ -9,7 +9,7 @@ internal static class Program
         {
             using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
             if (!new System.Security.Principal.WindowsPrincipal(identity).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator))
-            { MessageBox.Show("接続先サービスの設定には管理者承認が必要です。", "SaruKey"); return; }
+            { MessageBox.Show("slaveサービスの設定には管理者承認が必要です。", "SaruKey"); return; }
             ApplicationConfiguration.Initialize();
             Application.Run(new ReceiverConfigurationForm(ReceiverConfigurationDefaults.Parse(args))); return;
         }

@@ -18,9 +18,8 @@ internal sealed partial class MainForm : Form
     private readonly NotifyIcon tray;
     private readonly TextBox deviceName = new() { Dock = DockStyle.Fill };
     private readonly ComboBox role = new() { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
-    private readonly TextBox host = new() { Dock = DockStyle.Fill, PlaceholderText = "空欄で自動発見（共通キーは管理者設定で登録）" };
     private readonly SharedKeyEditor sharedKey = new() { Dock = DockStyle.Fill };
-    private readonly ComboBox slot = new() { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
+    private readonly Label pcNumber = new() { Text = "1", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
     private readonly ComboBox layout = new() { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
     private readonly CheckBox clipboardEnabled = new() { Text = "クリップボード・ファイル共有を有効にする", AutoSize = true };
     private readonly CheckBox autoStart = new() { Text = "Windowsへのログイン時に起動する", AutoSize = true };
@@ -33,9 +32,11 @@ internal sealed partial class MainForm : Form
     private readonly Label status = new() { Text = "停止中", Dock = DockStyle.Fill, AutoEllipsis = true, Padding = new(0, 8, 0, 0) };
     private readonly Label fingerprint = new() { AutoSize = true, MaximumSize = new(730, 0), Text = "接続開始後、端末確認用の指紋を表示します。" };
     private readonly FlowLayoutPanel computers = new() { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
+    private readonly RowStyle computersRow = new(SizeType.Absolute, 88);
     private readonly TextBox log = new() { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, BorderStyle = BorderStyle.FixedSingle };
+    private DateTimeOffset logClearedAt;
     private readonly ToolStripMenuItem updateMenu = new("更新を確認…");
-    private readonly ToolStripMenuItem secureAttentionMenu = new("接続先へ Ctrl + Alt + Delete を送信");
+    private readonly ToolStripMenuItem secureAttentionMenu = new("slaveへ Ctrl + Alt + Delete を送信");
     private readonly ToolStripMenuItem exitMenu = new("終了"), trayExitMenu = new("終了");
     private readonly object routeGate = new();
     private readonly object receiveGate = new();
@@ -49,6 +50,7 @@ internal sealed partial class MainForm : Form
     private readonly HashSet<string> connectedPeers = [];
     private Task? sender;
     private volatile bool paused;
+    private bool controllerClipboardConfigured;
     private long controllerClipboardGeneration;
     private long controllerStateEpoch = DateTime.UtcNow.Ticks;
     private Task controllerStatePublication = Task.CompletedTask;
@@ -70,7 +72,7 @@ internal sealed partial class MainForm : Form
         exitMenu.Click += async (_, _) => await ExitAsync();
         var optionsMenu = new ToolStripMenuItem("設定");
         optionsMenu.DropDownItems.Add("登録端末を管理…", null, (_, _) => ManageTrust());
-        optionsMenu.DropDownItems.Add("接続先サービスを設定・端末登録…", null, async (_, _) => await ConfigureReceiverAsync());
+        optionsMenu.DropDownItems.Add("slaveサービスを設定・端末登録…", null, async (_, _) => await ConfigureReceiverAsync());
         optionsMenu.DropDownItems.Add(secureAttentionMenu);
         secureAttentionMenu.Click += async (_, _) => await SendSecureAttentionAsync();
         optionsMenu.DropDownItems.Add("保存フォルダーを開く", null, (_, _) => Process.Start(new ProcessStartInfo(store.DirectoryPath) { UseShellExecute = true }));
@@ -81,44 +83,55 @@ internal sealed partial class MainForm : Form
             $"SaruKey {Version}\nWindows用 マウス・キーボード共有\nhttps://github.com/sarulab-ou/SaruKey", "SaruKey"));
         menu.Items.AddRange([fileMenu, optionsMenu, help]); MainMenuStrip = menu;
 
-        var body = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new(18), ColumnCount = 2, RowCount = 13 };
+        var body = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new(18), ColumnCount = 2, RowCount = 12 };
         body.ColumnStyles.Add(new(SizeType.Absolute, 150)); body.ColumnStyles.Add(new(SizeType.Percent, 100));
         body.RowStyles.Add(new(SizeType.Absolute, 40));
         AddRow(body, 0, "このPCの名前", deviceName);
-        AddRow(body, 1, "役割", role); AddRow(body, 2, "操作元（任意）", host); AddRow(body, 3, "このPCの番号", slot);
-        AddRow(body, 4, "PCの配置", layout);
-        for (int i = 1; i <= 4; i++) body.RowStyles.Add(new(SizeType.Absolute, 40));
-        AddRow(body, 5, "共通キー", sharedKey); body.RowStyles.Add(new(SizeType.Absolute, 40));
+        AddRow(body, 1, "役割", role); AddRow(body, 2, "このPCの番号", pcNumber);
+        AddRow(body, 3, "PCの配置", layout);
+        for (int i = 1; i <= 3; i++) body.RowStyles.Add(new(SizeType.Absolute, 40));
+        AddRow(body, 4, "共通キー", sharedKey); body.RowStyles.Add(new(SizeType.Absolute, 40));
         var options = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, FlowDirection = FlowDirection.TopDown };
         options.Controls.AddRange([clipboardEnabled, autoStart, signedTcp]);
-        body.Controls.Add(options, 0, 6); body.SetColumnSpan(options, 2); body.RowStyles.Add(new(SizeType.Absolute, 96));
+        body.Controls.Add(options, 0, 5); body.SetColumnSpan(options, 2); body.RowStyles.Add(new(SizeType.Absolute, 96));
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true };
-        actions.Controls.AddRange([start, discover, connectByAddress, pause, sendFile]); body.Controls.Add(actions, 0, 7); body.SetColumnSpan(actions, 2); body.RowStyles.Add(new(SizeType.Absolute, 45));
-        body.Controls.Add(computers, 0, 8); body.SetColumnSpan(computers, 2); body.RowStyles.Add(new(SizeType.Absolute, 88));
-        body.Controls.Add(fingerprint, 0, 9); body.SetColumnSpan(fingerprint, 2); body.RowStyles.Add(new(SizeType.Absolute, 60));
-        body.Controls.Add(status, 0, 10); body.SetColumnSpan(status, 2); body.RowStyles.Add(new(SizeType.Absolute, 38));
-        body.Controls.Add(log, 0, 11); body.SetColumnSpan(log, 2); body.RowStyles.Add(new(SizeType.Percent, 100));
-        var hint = new Label { Text = "Ctrl + Alt + 1：操作元へ戻る　　2 / 3 / 4：各PCへ切替", Dock = DockStyle.Fill, AutoSize = true, Padding = new(0, 8, 0, 0) };
-        body.Controls.Add(hint, 0, 12); body.SetColumnSpan(hint, 2); body.RowStyles.Add(new(SizeType.Absolute, 32));
+        actions.Controls.AddRange([start, discover, connectByAddress, pause, sendFile]); body.Controls.Add(actions, 0, 6); body.SetColumnSpan(actions, 2); body.RowStyles.Add(new(SizeType.Absolute, 45));
+        body.Controls.Add(computers, 0, 7); body.SetColumnSpan(computers, 2); body.RowStyles.Add(computersRow);
+        body.Controls.Add(fingerprint, 0, 8); body.SetColumnSpan(fingerprint, 2); body.RowStyles.Add(new(SizeType.Absolute, 60));
+        var logHeader = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty };
+        logHeader.ColumnStyles.Add(new(SizeType.Percent, 100));
+        logHeader.ColumnStyles.Add(new(SizeType.AutoSize));
+        var clearLog = new Button { Text = "ログをクリア", AutoSize = true, Anchor = AnchorStyles.Right };
+        clearLog.Click += (_, _) =>
+        {
+            logClearedAt = DateTimeOffset.UtcNow;
+            log.Clear();
+        };
+        logHeader.Controls.Add(status, 0, 0);
+        logHeader.Controls.Add(clearLog, 1, 0);
+        body.Controls.Add(logHeader, 0, 9); body.SetColumnSpan(logHeader, 2); body.RowStyles.Add(new(SizeType.Absolute, 38));
+        body.Controls.Add(log, 0, 10); body.SetColumnSpan(log, 2); body.RowStyles.Add(new(SizeType.Percent, 100));
+        var hint = new Label { Text = "Ctrl + Alt + 1：masterへ戻る　　2 / 3 / 4：各PCへ切替", Dock = DockStyle.Fill, AutoSize = true, Padding = new(0, 8, 0, 0) };
+        body.Controls.Add(hint, 0, 11); body.SetColumnSpan(hint, 2); body.RowStyles.Add(new(SizeType.Absolute, 32));
         Controls.Add(body); Controls.Add(menu);
-        role.Items.AddRange(["操作元（PC 1）", "接続先（PC 2〜4）"]); slot.Items.AddRange(["2", "3", "4"]); layout.Items.AddRange(["横一列：1 → 2 → 3 → 4", "2 × 2：上段 1・2 ／ 下段 3・4"]);
-        deviceName.Text = settings.DeviceName; role.SelectedIndex = (int)settings.Role; slot.SelectedIndex = settings.ClientSlot - 2;
-        host.Text = settings.ControllerHost; layout.SelectedIndex = (int)settings.Layout; clipboardEnabled.Checked = settings.ClipboardEnabled; autoStart.Checked = settings.AutoStart;
+        role.Items.AddRange(["master（PC 1）", "slave（PC 2〜4）"]); layout.Items.AddRange(["横一列：1 → 2 → 3 → 4", "2 × 2：上段 1・2 ／ 下段 3・4"]);
+        deviceName.Text = settings.DeviceName; role.SelectedIndex = (int)settings.Role;
+        layout.SelectedIndex = (int)settings.Layout; clipboardEnabled.Checked = settings.ClipboardEnabled; autoStart.Checked = settings.AutoStart;
         sharedKey.Key = settings.SharedKey;
         signedTcp.Checked = settings.UseSignedTcp;
         role.SelectedIndexChanged += (_, _) => UpdateControls();
         start.Click += async (_, _) => { if (receiverSession != null) await SetReceiverPausedAsync(true); else if (session == null) await StartAsync(); else await StopAsync(); };
         pause.Click += (_, _) => TogglePause();
         sendFile.Click += async (_, _) => await SendFileAsync();
-        discover.Click += async (_, _) => await DiscoverAsync();
+        discover.Click += async (_, _) => await DiscoverReceiversFromControllerAsync();
         connectByAddress.Click += async (_, _) => await ConnectReceiverByAddressAsync();
         updateMenu.Click += async (_, _) => await CheckUpdateAsync();
         var trayMenu = new ContextMenuStrip();
         trayMenu.Items.Add("設定を開く", null, (_, _) => ShowSettings());
-        trayMenu.Items.Add("操作元に戻る（Ctrl+Alt+1）", null, (_, _) => SwitchTo(1));
+        trayMenu.Items.Add("masterに戻る（Ctrl+Alt+1）", null, (_, _) => SwitchTo(1));
         trayMenu.Items.Add("共有を一時停止／再開", null, (_, _) => TogglePause());
         trayMenu.Items.Add("更新を確認…", null, async (_, _) => { ShowSettings(); await CheckUpdateAsync(); });
-        trayMenu.Items.Add("接続先へ Ctrl + Alt + Delete", null, async (_, _) => await SendSecureAttentionAsync());
+        trayMenu.Items.Add("slaveへ Ctrl + Alt + Delete", null, async (_, _) => await SendSecureAttentionAsync());
         trayMenu.Items.Add(trayExitMenu);
         trayExitMenu.Click += async (_, _) => await ExitAsync();
         tray = new NotifyIcon { Icon = SystemIcons.Application, Text = "SaruKey — 停止中", ContextMenuStrip = trayMenu, Visible = true };
@@ -142,13 +155,17 @@ internal sealed partial class MainForm : Form
         if (InvokeRequired) { try { BeginInvoke(action); } catch (InvalidOperationException) { } }
         else action();
     }
-    private void Log(string message) => Ui(() =>
+    private void Log(string message) => Log(message, DateTimeOffset.UtcNow);
+
+    private void Log(string message, DateTimeOffset time) => Ui(() =>
     {
         status.Text = message;
-        AppendLog(message, DateTimeOffset.Now);
+        AppendLog(message, time);
     });
     private void AppendLog(string message, DateTimeOffset time)
     {
+        // Service polling can deliver old events after the display has been cleared.
+        if (time < logClearedAt) return;
         if (log.TextLength > 30000) log.Text = log.Text[^16000..];
         log.AppendText($"{time.ToLocalTime():HH:mm:ss}  {message}{Environment.NewLine}");
     }
@@ -156,16 +173,18 @@ internal sealed partial class MainForm : Form
     {
         exitMenu.Text = trayExitMenu.Text = receiverSession != null ? "設定アプリを終了（受信は継続）" : "終了";
         bool stopped = session == null && receiverSession == null && !busy;
-        foreach (var control in new Control[] { deviceName, role, slot, host, layout, clipboardEnabled, autoStart }) control.Enabled = stopped;
-        host.Enabled = slot.Enabled = stopped && role.SelectedIndex == 1;
-        layout.Enabled = stopped && role.SelectedIndex == 0;
+        bool isMaster = role.SelectedIndex == 0;
+        foreach (var control in new Control[] { deviceName, role, clipboardEnabled, autoStart }) control.Enabled = stopped;
+        pcNumber.Text = isMaster ? "1" : "masterで割り当て";
+        layout.Enabled = stopped && isMaster;
         sharedKey.Enabled = receiverSession == null && role.SelectedIndex == 0;
         sharedKey.ReadOnly = !stopped;
         signedTcp.Enabled = stopped && role.SelectedIndex == 0;
-        discover.Text = role.SelectedIndex == 0 ? "接続先を探す…" : "操作元を探す（従来方式）…";
-        discover.Enabled = !discovering && !busy && !paused && receiverSession == null && (role.SelectedIndex == 0 || stopped);
-        connectByAddress.Enabled = !discovering && !busy && !paused && receiverSession == null && role.SelectedIndex == 0;
-        start.Enabled = !busy; start.Text = receiverSession != null ? "受信を停止" : session == null ? "接続を開始" : "接続を停止";
+        discover.Text = "slaveを探す…";
+        computersRow.Height = isMaster ? 88 : 0;
+        computers.Visible = discover.Visible = connectByAddress.Visible = isMaster;
+        discover.Enabled = connectByAddress.Enabled = isMaster && !discovering && !busy && !paused && receiverSession == null;
+        start.Enabled = !busy; start.Text = receiverSession != null ? "受信を停止" : !isMaster ? "slaveを設定…" : session == null ? "接続を開始" : "接続を停止";
         pause.Enabled = (session != null || receiverSession != null) && !busy;
         sendFile.Enabled = !busy && (receiverSession != null ? ReceiverClipboardAllowed() : session != null && !paused && settings.ClipboardEnabled);
         pause.Text = (receiverSession != null ? receiverStatus?.Paused == true : paused) ? "共有を再開" : "一時停止";
@@ -180,7 +199,6 @@ internal sealed partial class MainForm : Form
             settings.SharedKey = SharedConnectionKey.Normalize(sharedKey.Key);
             settings.UseSignedTcp = signedTcp.Checked;
         }
-        settings.ClientSlot = slot.SelectedIndex + 2; settings.ControllerHost = host.Text.Trim();
         settings.Layout = (LayoutKind)layout.SelectedIndex; settings.ClipboardEnabled = clipboardEnabled.Checked; settings.AutoStart = autoStart.Checked;
         store.Save(settings);
         using var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
@@ -199,6 +217,7 @@ internal sealed partial class MainForm : Form
                 return;
             }
             session = new(); paused = false;
+            controllerClipboardConfigured = settings.ClipboardEnabled;
             Interlocked.Increment(ref controllerClipboardGeneration);
             input = new WindowsInputBackend(); clipboard = new WindowsClipboardBackend { SharingAllowed = ControllerClipboardAllowed };
             input.Diagnostic += Log; clipboard.Diagnostic += Log;
@@ -238,21 +257,22 @@ internal sealed partial class MainForm : Form
             {
                 // ReturnLocal also places the pointer. A desktop transition must not abort the reset path.
                 if (input?.SessionAvailable != true) return;
-                try { input.Inject(e); } catch (Exception ex) { Log("操作元のポインターを復元できません: " + ex.Message); }
+                try { input.Inject(e); } catch (Exception ex) { Log("masterのポインターを復元できません: " + ex.Message); }
             };
             router.Notice += Log;
-            router.ActiveChanged += active => { input?.SetRemoteCapture(active != 1); Ui(RefreshComputers); };
+            router.ActiveChanged += active => { CancelPendingReceiverSwitch(); input?.SetRemoteCapture(active != 1); Ui(RefreshComputers); };
             input.InputCaptured += e => { lock (routeGate) { if (!paused) router?.Handle(e); } };
-            input.SwitchRequested += n => { if (!paused || n == 1) SwitchTo(n); };
+            input.SwitchRequested += SwitchTo;
             // Capture the selected peer synchronously before a later target-switch hotkey can change it.
             input.SecureAttentionRequested += () => _ = SendSecureAttentionAsync();
             input.SessionAvailableChanged += available =>
             {
                 if (!available)
                 {
-                    SuspendController();
-                    Ui(() => { UpdateControls(); Log("ロックまたはセッション変更のため一時停止しました。再開は手動で行ってください。"); });
+                    SuspendController(dueToDesktop: true);
+                    Ui(() => { UpdateControls(); RefreshComputers(); Log("masterの保護画面で共有を一時停止しました。通常画面に戻ったらCtrl + Alt + 2〜4、または「共有を再開」を押してください。"); });
                 }
+                else Ui(RefreshComputers);
             };
             transport.PeerConnected += device =>
             {
@@ -261,7 +281,10 @@ internal sealed partial class MainForm : Form
                 {
                     connectedPeers.Add(device.Id); peerEpochs[device.Id] = peerEpochs.GetValueOrDefault(device.Id) + 1;
                     if (localTransport.PeerStates.TryGetValue(device.Id, out var state) && state.Ready)
+                    {
                         router?.SetDevice(device with { Desktop = state.Desktop });
+                        CompletePendingReceiverSwitch(device.Id);
+                    }
                 }
                 lock (receiveGate) clientConnected = true;
                 Ui(RefreshComputers); Log($"PC {device.Slot}: {device.Name} に接続しました。");
@@ -278,6 +301,7 @@ internal sealed partial class MainForm : Form
                     {
                         if (router?.ActiveSlot == device.Slot) router.Handle(new(InputKind.Reset));
                         router?.SetDevice(device with { Desktop = state.Desktop });
+                        CompletePendingReceiverSwitch(id);
                     }
                 }
                 Ui(RefreshComputers);
@@ -309,7 +333,7 @@ internal sealed partial class MainForm : Form
             await transport.StartAsync(settings, input.Desktop, token);
             fingerprint.Text = "このPCの確認用指紋（相手側の表示と照合）: " + transport.LocalFingerprint;
             tray.Text = "SaruKey — 接続中";
-            Log(settings.SharedKey.Length != 0 ? "操作元として待機中です。「接続先を探す」から接続してください。" : "手動接続を待っています。自動発見へ切り替える場合は、接続を停止して両PCに共通キーを設定してください。");
+            Log(settings.SharedKey.Length != 0 ? "masterとして待機中です。「slaveを探す」から接続してください。" : "手動接続を待っています。自動発見へ切り替える場合は、接続を停止して両PCに共通キーを設定してください。");
         }
         catch (Exception ex) { Log("開始できません: " + ex.Message); await StopInternalAsync(); }
         finally { busy = false; UpdateControls(); RefreshComputers(); }
@@ -336,21 +360,18 @@ internal sealed partial class MainForm : Form
         });
         return await completion.Task.WaitAsync(pairingToken);
     }
-    private void SwitchTo(int n)
-    {
-        if (settings.Role != DeviceRole.Controller) return;
-        lock (routeGate) router?.SwitchTo(n);
-    }
     private void RefreshComputers()
     {
         computers.SuspendLayout(); computerNames.RemoveAll();
         foreach (var control in computers.Controls.Cast<Control>().ToArray()) control.Dispose();
         computers.Controls.Clear(); computerButtons.Clear();
-        DeviceInfo[] devices; int active;
+        DeviceInfo[] devices; int active; int? reconnecting; bool canSelectReceiver;
         lock (routeGate)
         {
             devices = settings.Role == DeviceRole.Client ? transport?.Peers.ToArray() ?? [] : router?.Devices.ToArray() ?? [];
             active = router?.ActiveSlot ?? 1;
+            reconnecting = pendingReceiverSwitch?.Slot;
+            canSelectReceiver = (!paused || pausedForDesktop) && input?.SessionAvailable == true;
         }
         for (int n = 1; n <= 4; n++)
         {
@@ -358,12 +379,14 @@ internal sealed partial class MainForm : Form
             var d = devices.FirstOrDefault(p => p.Slot == n);
             bool thisPc = settings.Role == DeviceRole.Controller ? n == 1 : n == settings.ClientSlot;
             string name = thisPc ? settings.DeviceName + "（このPC）" : d?.Name ?? "未接続";
-            string caption = n == 1 ? "操作元" : thisPc ? "このPC" : name.Length > 9 ? name[..8] + "…" : name;
+            var registered = settings.Role == DeviceRole.Controller && n > 1 ? transport?.GetRegisteredReceiver(n) : null;
+            string caption = n == 1 ? "master" : thisPc ? "このPC" : reconnecting == n ? "再接続中" :
+                d is null && registered is not null ? "再接続" : name.Length > 9 ? name[..8] + "…" : name;
             var button = new Button { Text = $"PC {n}  {caption}\nCtrl + Alt + {n}", Width = 178, Height = 68,
-                Enabled = session != null && settings.Role == DeviceRole.Controller && (n == 1 || d != null),
+                Enabled = session != null && settings.Role == DeviceRole.Controller && (n == 1 || canSelectReceiver && (d != null || registered != null)),
                 BackColor = active == n && settings.Role == DeviceRole.Controller ? Color.LightSkyBlue : SystemColors.Control };
             button.Click += (_, _) => SwitchTo(target); computers.Controls.Add(button); computerButtons[n] = button;
-            computerNames.SetToolTip(button, name);
+            computerNames.SetToolTip(button, d is null && registered is not null ? registered.Name : name);
         }
         computers.ResumeLayout();
     }
@@ -374,21 +397,25 @@ internal sealed partial class MainForm : Form
         if (!paused) SuspendController();
         else
         {
-            if (input?.SessionAvailable != true) { Log("操作元の通常デスクトップに戻ってから再開してください。"); return; }
-            lock (routeGate)
-            {
-                paused = false;
-                settings.ClipboardEnabled = clipboardEnabled.Checked;
-                _ = QueueControllerState();
-            }
+            if (input?.SessionAvailable != true) { Log("masterの通常デスクトップに戻ってから再開してください。"); return; }
+            lock (routeGate) ResumeController();
         }
-        Log(paused ? "共有を一時停止しました。" : "共有を再開しました。"); UpdateControls();
+        Log(paused ? "共有を一時停止しました。" : "共有を再開しました。"); UpdateControls(); RefreshComputers();
     }
-    private void SuspendController()
+    private void ResumeController()
+    {
+        paused = false;
+        pausedForDesktop = false;
+        settings.ClipboardEnabled = controllerClipboardConfigured;
+        _ = QueueControllerState();
+    }
+    private void SuspendController(bool dueToDesktop = false)
     {
         lock (routeGate)
         {
+            if (!paused || !dueToDesktop) pausedForDesktop = dueToDesktop;
             paused = true;
+            CancelPendingReceiverSwitch();
             Interlocked.Increment(ref controllerClipboardGeneration);
             settings.ClipboardEnabled = false;
             _ = QueueControllerState();
@@ -410,7 +437,7 @@ internal sealed partial class MainForm : Form
         bool ready = !paused && available;
         var state = new ReceiverState(++controllerStateEpoch, ready, !available,
             ready && settings.ClipboardEnabled, false, backend.Desktop,
-            ready ? "操作元の共有を開始しました。" : "操作元の共有を停止しました。");
+            ready ? "masterの共有を開始しました。" : "masterの共有を停止しました。");
         return controllerStatePublication = PublishControllerStateAfterAsync(controllerStatePublication, target, lifetime, state, token);
     }
     private async Task PublishControllerStateAfterAsync(Task previous, PeerTransport target,
@@ -464,27 +491,6 @@ internal sealed partial class MainForm : Form
         if (file.Length > 100_000_000) { MessageBox.Show(this, "単一ファイル・100MBまで対応しています。", "SaruKey"); return; }
         await ShareClipboardAsync(new(ClipboardKind.File, FilePath: file.FullName, FileName: file.Name));
     }
-    private async Task DiscoverAsync()
-    {
-        if (role.SelectedIndex == 0) { await DiscoverReceiversFromControllerAsync(); return; }
-        discover.Enabled = false;
-        try
-        {
-            var found = await DiscoveryService.DiscoverAsync(settings.DiscoveryPort, CancellationToken.None);
-            // Discovery is advisory only; TLS pairing is still required.
-            var candidates = found.ToArray();
-            if (candidates.Length == 0) { Log("操作元が見つかりません。操作元で接続を開始するか、PC名・IPアドレスを直接指定してください。"); return; }
-            using var dialog = new Form { Text = "操作元を選択", Width = 480, Height = 300, StartPosition = FormStartPosition.CenterParent };
-            var list = new ListBox { Dock = DockStyle.Fill };
-            foreach (var c in candidates) list.Items.Add($"{c.Name} — {c.Host}");
-            list.SelectedIndex = 0;
-            var select = new Button { Text = "選択", Dock = DockStyle.Bottom, DialogResult = DialogResult.OK, Height = 36 };
-            dialog.Controls.Add(list); dialog.Controls.Add(select); dialog.AcceptButton = select;
-            if (dialog.ShowDialog(this) == DialogResult.OK && list.SelectedIndex >= 0) host.Text = candidates[list.SelectedIndex].Host;
-        }
-        catch (Exception ex) { Log("端末を検索できません: " + ex.Message); }
-        finally { UpdateControls(); }
-    }
     private async Task StopAsync()
     {
         if (busy) return; busy = true; UpdateControls();
@@ -524,7 +530,7 @@ internal sealed partial class MainForm : Form
     private async Task CheckUpdateAsync()
     {
         if (receiverConfigurationOpen)
-        { MessageBox.Show(this, "接続先の管理者設定画面を閉じてから更新してください。", "SaruKey — 更新"); return; }
+        { MessageBox.Show(this, "slaveの管理者設定画面を閉じてから更新してください。", "SaruKey — 更新"); return; }
         if (updaterBusy) return; updaterBusy = true; updateMenu.Enabled = false;
         using var cancellation = new CancellationTokenSource(); updateCancellation = cancellation;
         try
@@ -561,16 +567,16 @@ internal sealed partial class MainForm : Form
         finally { updaterBusy = false; busy = false; updateCancellation = null; if (!IsDisposed) { updateMenu.Enabled = true; UpdateControls(); } }
     }
     private void ShowHelp() => MessageBox.Show(this,
-        "1. 操作元で「操作元（PC 1）」を選び、共通キーに自分で決めた英数字1〜12文字を入力します。「生成」も使えます。大文字・小文字は区別します。\n" +
-        "2. 接続先で「設定 → 接続先サービスを設定・端末登録…」を開き、同じ共通キーを入力します。「手動指定」を空欄にして「保存して受信を開始」を選びます。\n" +
-        "3. 接続先に「新しい操作元の登録待ち：残り…」が表示されたら、操作元の「接続先を探す」からPCと番号2〜4を選んで接続します。登録受付は5分間です。\n" +
-        "4. 検索で見つからない場合は、操作元の「IPアドレスで接続…」に接続先のIPv4を入力し、PCと番号を選びます。pingだけでなく、SaruKeyのUDP/TCP通信が許可されている必要があります。\n" +
-        "5. 登録済みのPCはLAN内で自動的に再発見・再接続します。IP指定した接続先は接続を続けている間だけ記憶します。停止・アプリ再起動後は、検索できなければIPを再指定してください。\n\n" +
-        "Ctrl + Alt + 1：操作元へ戻る\nCtrl + Alt + 2 / 3 / 4：各PCへ切替\n画面端からも切り替えられます。\n\n" +
+        "1. masterで「master（PC 1）」を選び、共通キーに自分で決めた英数字1〜12文字を入力します。「生成」も使えます。大文字・小文字は区別します。\n" +
+        "2. slaveで「設定 → slaveサービスを設定・端末登録…」を開き、同じ共通キーを入力して「保存して受信を開始」を選びます。\n" +
+        "3. slaveに「新しいmasterの登録待ち：残り…」が表示されたら、masterの「slaveを探す」からPCと番号2〜4を選んで接続します。登録受付は5分間です。\n" +
+        "4. 検索で見つからない場合は、masterの「IPアドレスで接続…」にslaveのIPv4を入力し、PCと番号を選びます。pingだけでなく、SaruKeyのUDP/TCP通信が許可されている必要があります。\n" +
+        "5. 登録済みのPCはLAN内で自動的に再発見・再接続します。IP指定したslaveは接続を続けている間だけ記憶します。停止・アプリ再起動後は、検索できなければIPを再指定してください。\n\n" +
+        "Ctrl + Alt + 1：masterへ戻り、再接続待ちを取り消す\nCtrl + Alt + 2 / 3 / 4：各slaveへ切替。切断中は登録済みのPCへ再接続します。\n画面端からも切り替えられます。\n\n" +
         "文字・画像・単一ファイル（100MBまで）をコピーして別PCで貼り付けできます。ファイルは転送完了を待って貼り付けてください。\n\n" +
-        "見つからない場合は、接続先の「手動指定」が空欄か、両PCが同じLANのプライベート／ドメインネットワークかを確認してください。TCP 47121・47122、検索はUDP 47123を使用します。\n\n" +
-        "接続先はサービスでログイン・ロック・UAC画面の入力を受け付けます。操作元をロックした場合は手動で共有を再開してください。\n" +
-        "Ctrl + Alt + End：接続先へCtrl + Alt + Deleteを送信（Windowsの許可設定が必要）。\n\n" +
+        "見つからない場合は、slaveの受信状態と、両PCが同じLANのプライベート／ドメインネットワークかを確認してください。TCP 47121・47122、検索はUDP 47123を使用します。\n\n" +
+        "slaveはサービスでログイン・ロック・UAC画面の入力を受け付けます。masterの保護画面で一時停止した場合は、通常画面へ戻ってからCtrl + Alt + 2〜4または「共有を再開」を押してください。\n" +
+        "Ctrl + Alt + End：slaveへCtrl + Alt + Deleteを送信（Windowsの許可設定が必要）。\n\n" +
         "更新は「ヘルプ → 更新を確認」から行えます。閉じるボタンは通知領域へ格納し、終了はメニューから行います。",
         "SaruKey — 使い方");
     private void ShowSettings() { Show(); WindowState = FormWindowState.Normal; Activate(); }

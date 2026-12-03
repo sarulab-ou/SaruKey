@@ -32,13 +32,15 @@ try
     await Task.Delay(350);
     Check(!calls.Any(c => c.Operation == BrokerOperation.Heartbeat), "broker status polling does not arm a disconnected input lease");
     var initialId = host.GetStatus().Settings!.DeviceId;
-    var settings = new AppSettings { DeviceName = "Receiver fixture", ControllerHost = "127.0.0.1", DeviceId = "attacker-supplied", Role = DeviceRole.Controller,
+    var settings = new AppSettings { DeviceName = "Receiver fixture", ControllerHost = "127.0.0.1", ClientSlot = 4,
+        SharedKey = "Fixture123", DeviceId = "attacker-supplied", Role = DeviceRole.Controller,
         TrustedDevices = [new("attacker", "Injected pin", "00")], SlotAssignments = new() { ["attacker"] = 4 } };
     Check(!(await host.HandleRequestAsync(user, new(ReceiverOperation.Configure, settings), default)).Success, "normal active user cannot configure receiver");
     Check((await host.HandleRequestAsync(admin, new(ReceiverOperation.Configure, settings), default)).Success, "administrator can configure receiver");
     var status = host.GetStatus();
-    Check(status.Settings!.DeviceId == initialId && status.Settings.Role == DeviceRole.Client && status.Settings.TrustedDevices.Count == 0 && status.Settings.SlotAssignments.Count == 0,
-        "configuration cannot replace machine identity, role, pins or slot assignments");
+    Check(status.Settings!.DeviceId == initialId && status.Settings.Role == DeviceRole.Client && status.Settings.TrustedDevices.Count == 0 &&
+        status.Settings.SlotAssignments.Count == 0 && status.Settings.ClientSlot == 2 && status.Settings.ControllerHost == "",
+        "receiver configuration cannot set the master address, slave number, identity or pins");
     var network = transports.Last();
     network.Connect();
     await Until(() => calls.Any(c => c.Operation == BrokerOperation.Heartbeat));
@@ -101,28 +103,40 @@ try
     }
     finally { stateGate.Release(); }
     await transition;
-    Check(!await network.ConfirmPairingAsync!(new(Guid.NewGuid().ToString("N"), "unattended", "AB")),
-        "new manual registrations are rejected while the receiver is on a secure desktop");
-    brokerState = new(14, true, false, true, true, desktop, "normal fixture");
+    // Previously saved manual settings remain readable. Create a fixture directly,
+    // since new slave configuration accepts only a shared key.
+    string legacyDirectory = Path.Combine(directory, "legacy");
+    new ReceiverSettingsStore(legacyDirectory).Save(new() { Role = DeviceRole.Client, ControllerHost = "127.0.0.1" });
+    var legacyNetwork = new FakeTransport();
+    await using (var legacyHost = new ReceiverHost(legacyDirectory, "legacy-fingerprint", _ => legacyNetwork,
+        (_, _) => Task.FromResult(new BrokerResponse(true, "legacy fixture", brokerState))))
+    {
+        await legacyHost.InitializeAsync();
+        Check(!await legacyNetwork.ConfirmPairingAsync!(new(Guid.NewGuid().ToString("N"), "unattended", "AB")),
+            "new manual registrations are rejected while a legacy receiver is on a secure desktop");
+        brokerState = new(14, true, false, true, true, desktop, "normal fixture");
+        using var pairingCancellation = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        Task<bool> pairing = legacyNetwork.ConfirmPairingAsync!(new(Guid.NewGuid().ToString("N"), "controller fixture", "AB", pairingCancellation.Token));
+        await Until(() => legacyHost.GetStatus().PendingPairings.Length == 1);
+        string pairingId = legacyHost.GetStatus().PendingPairings.Single().Id;
+        Check(!(await legacyHost.HandleRequestAsync(user, new(ReceiverOperation.PairingDecision, PairingId: pairingId, Approved: true), default)).Success && !pairing.IsCompleted,
+            "unattended and normal-user pairing cannot approve trust");
+        await legacyHost.HandleRequestAsync(admin, new(ReceiverOperation.PairingDecision, PairingId: pairingId, Approved: true), default);
+        Check(await pairing, "explicit elevated approval resolves a legacy pending pairing");
+    }
     await host.RefreshBrokerAsync();
-    using var pairingCancellation = new CancellationTokenSource();
-    Task<bool> pairing = network.ConfirmPairingAsync!(new(Guid.NewGuid().ToString("N"), "controller fixture", "AB", pairingCancellation.Token));
-    await Until(() => host.GetStatus().PendingPairings.Length == 1);
-    string pairingId = host.GetStatus().PendingPairings.Single().Id;
-    Check(!(await host.HandleRequestAsync(user, new(ReceiverOperation.PairingDecision, PairingId: pairingId, Approved: true), default)).Success && !pairing.IsCompleted,
-        "unattended and normal-user pairing cannot approve trust");
-    await host.HandleRequestAsync(admin, new(ReceiverOperation.PairingDecision, PairingId: pairingId, Approved: true), default);
-    Check(await pairing, "explicit elevated approval resolves the matching pending pairing");
     await host.HandleRequestAsync(admin, new(ReceiverOperation.Disable), default);
     Check(!host.GetStatus().Configured && !host.GetStatus().Running && new ReceiverSettingsStore(directory).Load().DeviceId == initialId,
         "disable persists and stops networking while retaining machine settings");
     var store = new ReceiverSettingsStore(directory);
     var original = store.Load(); original.TrustedDevices.Add(new("preserved", "fixture", "AA"));
+    original.ControllerHost = "previous-master";
+    original.ClientSlot = 3;
     Check(ReceiverSettingsStore.ApplyConfiguration(original, settings).TrustedDevices.Single().Id == "preserved", "reconfiguration preserves existing trust entries");
 
     var keySettings = new AppSettings { DeviceName = "Hostless receiver", SharedKey = "00112233-44556677-8899AABB-CCDDEEFF" };
     var configured = ReceiverSettingsStore.ApplyConfiguration(original, keySettings);
-    Check(configured.ControllerHost == "" && configured.SharedKey == "00112233445566778899AABBCCDDEEFF" && configured.TrustedDevices.Single().Id == "preserved",
+    Check(configured.ControllerHost == "" && configured.ClientSlot == 3 && configured.SharedKey == "00112233445566778899AABBCCDDEEFF" && configured.TrustedDevices.Single().Id == "preserved",
         "hostless configuration normalizes the common key without replacing identity or trust");
     keySettings.SharedKey = "Study123";
     keySettings.UseSignedTcp = true;

@@ -149,14 +149,14 @@ public sealed partial class ReceiverHost : IAsyncDisposable
                     if (allowRegistration) Interlocked.Exchange(ref _sharedKeyPairingUntil, _monotonicMilliseconds() + 300_000);
                     await RefreshStateAsync(ct).ConfigureAwait(false);
                     await RestartTransportAsync(ct).ConfigureAwait(false);
-                    if (allowRegistration) _diagnostics.Add("新しい操作元の登録待ちを開始しました（5分間）。");
+                    if (allowRegistration) _diagnostics.Add("新しいmasterの登録待ちを開始しました（5分間）。");
                     break;
                 case ReceiverOperation.AllowSharedKeyPairing:
                     await RefreshBrokerAsync(ct).ConfigureAwait(false);
                     if (!caller.IsElevatedAdministrator || caller.IsSystem || !NormalPairingDesktop || string.IsNullOrEmpty(_settings.SharedKey))
                         return new(false, "登録済みの共通キーを使い、通常デスクトップの管理者設定から登録待ちを開始してください。", GetStatus());
                     Interlocked.Exchange(ref _sharedKeyPairingUntil, _monotonicMilliseconds() + 300_000);
-                    _message = "同じ共通キーの操作元を5分間登録できます。";
+                    _message = "同じ共通キーのmasterを5分間登録できます。";
                     _diagnostics.Add(_message);
                     break;
                 case ReceiverOperation.Disable:
@@ -164,7 +164,7 @@ public sealed partial class ReceiverHost : IAsyncDisposable
                     _store.SetEnabled(false); _paused = false;
                     await StopTransportAsync().ConfigureAwait(false);
                     await RefreshStateAsync(ct).ConfigureAwait(false);
-                    _message = "受信サービスを無効にしました。操作元として利用できます。";
+                    _message = "受信サービスを無効にしました。masterとして利用できます。";
                     _diagnostics.Add(_message);
                     break;
                 case ReceiverOperation.Pause:
@@ -178,7 +178,7 @@ public sealed partial class ReceiverHost : IAsyncDisposable
                 case ReceiverOperation.PairingDecision:
                     await RefreshBrokerAsync(ct).ConfigureAwait(false);
                     if (request.Approved && !NormalPairingDesktop)
-                        return new(false, "新しい操作元の登録はログイン・ロック解除後の通常デスクトップで行ってください。", GetStatus());
+                        return new(false, "新しいmasterの登録はログイン・ロック解除後の通常デスクトップで行ってください。", GetStatus());
                     if (request.PairingId is null || !_pairings.TryGetValue(request.PairingId, out var pairing))
                         return new(false, "この承認依頼は期限切れです。", GetStatus());
                     pairing.Completion.TrySetResult(request.Approved);
@@ -220,7 +220,7 @@ public sealed partial class ReceiverHost : IAsyncDisposable
         {
             if (!ReferenceEquals(_transport, transport)) return;
             _connected = false; Interlocked.Increment(ref _connectionGeneration); _ = ReleaseQuietlyAsync();
-            _diagnostics.Add("操作元との接続が切れました。");
+            _diagnostics.Add("masterとの接続が切れました。");
         };
         transport.InputReceived += (peerId, input) =>
         {
@@ -263,15 +263,15 @@ public sealed partial class ReceiverHost : IAsyncDisposable
         await RefreshBrokerAsync(request.CancellationToken).ConfigureAwait(false);
         if (!NormalPairingDesktop)
         {
-            _diagnostics.Add("新しい操作元を登録できません。受信を再開し、接続先の通常デスクトップで登録待ちを開始してください。", "pairing-desktop");
+            _diagnostics.Add("新しいmasterを登録できません。受信を再開し、slaveの通常デスクトップで登録待ちを開始してください。", "pairing-desktop");
             return false;
         }
         if (request.SharedKeyVerified)
         {
             bool accepted = !string.IsNullOrEmpty(Volatile.Read(ref _settingsSnapshot).SharedKey) &&
                 Interlocked.Read(ref _sharedKeyPairingUntil) > _monotonicMilliseconds();
-            _diagnostics.Add(accepted ? "共通キーを確認しました。新しい操作元の登録を許可します。"
-                : "新しい操作元を登録できません。管理者設定で「登録待ちを開始（5分）」を選んでください。",
+            _diagnostics.Add(accepted ? "共通キーを確認しました。新しいmasterの登録を許可します。"
+                : "新しいmasterを登録できません。管理者設定で「登録待ちを開始（5分）」を選んでください。",
                 accepted ? "pairing-accepted" : "pairing-closed");
             return accepted;
         }
@@ -385,12 +385,12 @@ public sealed partial class ReceiverHost : IAsyncDisposable
 
     private async Task<RemoteCommandResult> SecureAttentionAsync(long epoch, CancellationToken ct)
     {
-        if (!_connected || !_state.Ready || !_state.SasAvailable || epoch != _state.Epoch) return new(false, "接続先の状態が変わりました。");
+        if (!_connected || !_state.Ready || !_state.SasAvailable || epoch != _state.Epoch) return new(false, "slaveの状態が変わりました。");
         await _brokerGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             var route = Volatile.Read(ref _route);
-            if (!_connected || !route.State.Ready || !route.State.SasAvailable || epoch != route.State.Epoch) return new(false, "接続先の状態が変わりました。");
+            if (!_connected || !route.State.Ready || !route.State.SasAvailable || epoch != route.State.Epoch) return new(false, "slaveの状態が変わりました。");
             if (_leaseEpoch != route.BrokerEpoch)
             {
                 var lease = await _broker(new(BrokerOperation.Heartbeat, route.BrokerEpoch), ct).ConfigureAwait(false);

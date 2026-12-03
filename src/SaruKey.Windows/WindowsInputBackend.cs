@@ -20,6 +20,7 @@ public sealed class WindowsInputBackend : IInputBackend
     private WinEventProc? _desktopProc;
     private nint _keyboardHook, _mouseHook, _desktopHook;
     private volatile bool _remote, _available = true, _disposed, _desktopInvalid;
+    private long _captureRequest;
     private bool _capture, _cursorHidden, _locked;
     private POINT _anchor, _lastPosition, _returnPosition;
     private bool _hasLastPosition;
@@ -87,12 +88,14 @@ public sealed class WindowsInputBackend : IInputBackend
     public void SetRemoteCapture(bool enabled)
     {
         if (_disposed && enabled) return;
+        long request = Interlocked.Increment(ref _captureRequest);
         if (_window == null || _window.IsDisposed) return;
         if (Thread.CurrentThread == _thread) SetRemoteCore(enabled);
         else
         {
             // Ordered with hook callbacks, but does not deadlock a caller waiting on the UI thread.
-            try { _window.BeginInvoke(() => SetRemoteCore(enabled)); }
+            // A synchronous Ctrl+Alt+1 from the hook supersedes a queued reconnect.
+            try { _window.BeginInvoke(() => { if (Volatile.Read(ref _captureRequest) == request) SetRemoteCore(enabled); }); }
             catch (InvalidOperationException) { }
         }
     }
