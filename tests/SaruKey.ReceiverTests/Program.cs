@@ -123,7 +123,11 @@ try
     var configured = ReceiverSettingsStore.ApplyConfiguration(original, keySettings);
     Check(configured.ControllerHost == "" && configured.SharedKey == "00112233445566778899AABBCCDDEEFF" && configured.TrustedDevices.Single().Id == "preserved",
         "hostless configuration normalizes the common key without replacing identity or trust");
-    foreach (var invalid in new[] { "", "1234", "not-a-generated-key" })
+    keySettings.SharedKey = "Study123";
+    configured = ReceiverSettingsStore.ApplyConfiguration(original, keySettings);
+    Check(configured.SharedKey == "Study123" && configured.DeviceId == original.DeviceId && configured.TrustedDevices.Single().Id == "preserved",
+        "self-chosen short key preserves case, receiver identity and trust");
+    foreach (var invalid in new[] { "", "1234567890123", "not-a-generated-key" })
     {
         try { ReceiverSettingsStore.ApplyConfiguration(original, new() { SharedKey = invalid }); throw new Exception("invalid key accepted"); }
         catch (ArgumentException) { Check(true, "hostless configuration rejects an empty or invalid common key"); }

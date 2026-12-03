@@ -86,7 +86,7 @@ internal sealed partial class MainForm : Form
         AddRow(body, 1, "役割", role); AddRow(body, 2, "操作元（任意）", host); AddRow(body, 3, "このPCの番号", slot);
         AddRow(body, 4, "PCの配置", layout);
         for (int i = 1; i <= 4; i++) body.RowStyles.Add(new(SizeType.Absolute, 40));
-        AddRow(body, 5, "共通キー（操作元）", sharedKey); body.RowStyles.Add(new(SizeType.Absolute, 40));
+        AddRow(body, 5, "共通キー", sharedKey); body.RowStyles.Add(new(SizeType.Absolute, 40));
         var options = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, FlowDirection = FlowDirection.TopDown };
         options.Controls.AddRange([clipboardEnabled, autoStart]);
         body.Controls.Add(options, 0, 6); body.SetColumnSpan(options, 2); body.RowStyles.Add(new(SizeType.Absolute, 66));
@@ -544,13 +544,13 @@ internal sealed partial class MainForm : Form
         finally { updaterBusy = false; busy = false; updateCancellation = null; if (!IsDisposed) { updateMenu.Enabled = true; UpdateControls(); } }
     }
     private void ShowHelp() => MessageBox.Show(this,
-        "1. 操作元で「操作元（PC 1）」を選び、共通キーをコピーして接続を開始します。\n" +
-        "2. 接続先の管理者設定で同じ共通キーを保存して受信を開始します。操作元の欄は空欄で構いません。\n" +
-        "3. 操作元で「接続先を探す」からPCと番号2〜4を選んで接続します。初回の登録受付は5分間です。\n" +
+        "1. 操作元で「操作元（PC 1）」を選び、共通キーに自分で決めた英数字1〜12文字を入力します。「生成」も使えます。大文字・小文字は区別します。\n" +
+        "2. 接続先で「設定 → 接続先サービスを設定・端末登録…」を開き、同じ共通キーを入力します。「手動指定」を空欄にして「保存して受信を開始」を選びます。\n" +
+        "3. 接続先に「新しい操作元の登録待ち：残り…」が表示されたら、操作元の「接続先を探す」からPCと番号2〜4を選んで接続します。登録受付は5分間です。\n" +
         "4. 登録済みのPCはLAN内で自動的に再発見・再接続します。\n\n" +
         "Ctrl + Alt + 1：操作元へ戻る\nCtrl + Alt + 2 / 3 / 4：各PCへ切替\n画面端からも切り替えられます。\n\n" +
         "文字・画像・単一ファイル（100MBまで）をコピーして別PCで貼り付けできます。ファイルは転送完了を待って貼り付けてください。\n\n" +
-        "同じLANのプライベート／ドメインネットワークで使用してください。TCP 47121・47122、検索はUDP 47123を使用します。\n\n" +
+        "見つからない場合は、接続先の「手動指定」が空欄か、両PCが同じLANのプライベート／ドメインネットワークかを確認してください。TCP 47121・47122、検索はUDP 47123を使用します。\n\n" +
         "接続先はサービスでログイン・ロック・UAC画面の入力を受け付けます。操作元をロックした場合は手動で共有を再開してください。\n" +
         "Ctrl + Alt + End：接続先へCtrl + Alt + Deleteを送信（Windowsの許可設定が必要）。\n\n" +
         "更新は「ヘルプ → 更新を確認」から行えます。閉じるボタンは通知領域へ格納し、終了はメニューから行います。",

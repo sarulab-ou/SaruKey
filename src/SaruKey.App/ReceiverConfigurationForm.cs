@@ -36,7 +36,7 @@ internal sealed class ReceiverConfigurationForm : Form
         StartPosition = FormStartPosition.CenterScreen; Font = new Font("Yu Gothic UI", 10);
         var table = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new(18), ColumnCount = 2, RowCount = 11 };
         table.ColumnStyles.Add(new(SizeType.Absolute, 155)); table.ColumnStyles.Add(new(SizeType.Percent, 100));
-        var explanation = new Label { Text = "操作元と同じ共通キーを設定し、「保存して受信を開始」を選んでください。\n操作元の「接続先を探す」で、このPCを選びます。ホスト名は不要です。\n登録した操作元は、このPCのログイン・ロック・UAC画面も操作できます。", AutoSize = true, Dock = DockStyle.Fill };
+        var explanation = new Label { Text = "操作元と同じ共通キー（英数字1〜12文字）を入力してください。\n「手動指定」を空欄にして「保存して受信を開始」を選び、操作元から検索します。\n登録した操作元は、このPCのログイン・ロック・UAC画面も操作できます。", AutoSize = true, Dock = DockStyle.Fill };
         table.Controls.Add(explanation, 0, 0); table.SetColumnSpan(explanation, 2);
         table.Controls.Add(new Label { Text = "このPCの名前", AutoSize = true }, 0, 1); table.Controls.Add(device, 1, 1);
         table.Controls.Add(new Label { Text = "共通キー", AutoSize = true }, 0, 2); table.Controls.Add(sharedKey, 1, 2);
@@ -84,7 +84,7 @@ internal sealed class ReceiverConfigurationForm : Form
         { status.Text = "PC名と手動指定の内容を確認してください。"; return; }
         string key;
         try { key = SharedConnectionKey.Normalize(sharedKey.Key); }
-        catch (ArgumentException) { status.Text = "「生成」で作成した共通キーを入力してください（32桁の16進数）。"; return; }
+        catch (ArgumentException e) { status.Text = e.Message; return; }
         if (key.Length == 0 && string.IsNullOrWhiteSpace(host.Text))
         { status.Text = "自動接続には、操作元と同じ共通キーを設定してください。"; return; }
         var current = latest?.Configured == true ? latest.Settings : null;
@@ -155,7 +155,11 @@ internal sealed class ReceiverConfigurationForm : Form
             State: { Ready: true, SecureDesktop: false } };
         registration.Text = latest switch
         {
+            { Configured: true, Running: false } => "受信が動作していません。「保存して受信を開始」で再開し、下部の状態を確認してください。",
+            { Paused: true } => "受信を停止中です。「保存して受信を開始」で受信と登録待ちを再開してください。",
             { SharedKeyConfigured: true, State.SecureDesktop: true } => "保護画面中は新しい操作元を登録できません。登録済みのPCだけが接続できます。",
+            { SharedKeyConfigured: true, State.Ready: false } value => "入力サービスの準備待ちです。準備ができるまで新しい操作元を登録できません。\n" + value.State.Message,
+            { SharedKeyConfigured: true, Settings.ControllerHost.Length: > 0 } => "手動指定のホストが設定されています。操作元から検索するには「手動指定」を空欄にして保存してください。",
             { SharedKeyConfigured: true, PairingSecondsRemaining: > 0 } value =>
                 $"新しい操作元の登録待ち：残り {value.PairingSecondsRemaining / 60}:{value.PairingSecondsRemaining % 60:00}（通常デスクトップのみ）\n操作元の「接続先を探す」から、このPCを選んでください。",
             { SharedKeyConfigured: true } => "新しい操作元を登録するには、通常デスクトップで「登録待ちを開始（5分）」を選びます。\n登録済みのPCは、登録待ちが終わっても再接続できます。",

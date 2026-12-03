@@ -1,25 +1,37 @@
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 
 namespace SaruKey.Core.Networking;
 
-/// <summary>A generated 128-bit secret, never a short password or network identifier.</summary>
+/// <summary>A user-chosen short key, with compatibility for previously generated hexadecimal keys.</summary>
 public static class SharedConnectionKey
 {
-    public static string Generate() => Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
+    public static string Generate()
+    {
+        const string alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+        return string.Create(12, alphabet, (result, choices) =>
+        {
+            for (var i = 0; i < result.Length; i++) result[i] = choices[RandomNumberGenerator.GetInt32(choices.Length)];
+        });
+    }
     public static string Normalize(string value)
     {
         ArgumentNullException.ThrowIfNull(value);
         if (value.Length > 256) throw Invalid();
-        var normalized = string.Concat(value.Where(c => c != '-' && !char.IsWhiteSpace(c))).ToUpperInvariant();
-        if (normalized.Length == 0) return "";
-        if (normalized.Length != 32 || normalized.Any(c => !char.IsAsciiHexDigit(c))) throw Invalid();
-        return normalized;
+        var trimmed = value.Trim();
+        if (trimmed.Length == 0) return "";
+        if (trimmed.Length <= 12 && trimmed.All(char.IsAsciiLetterOrDigit)) return trimmed;
+        // Retain the exact normalization and key bytes used by v0.2.0–0.2.2.
+        // Only a full legacy key may contain separators or ignore character case.
+        var legacy = string.Concat(value.Where(c => c != '-' && !char.IsWhiteSpace(c))).ToUpperInvariant();
+        if (legacy.Length == 32 && legacy.All(char.IsAsciiHexDigit)) return legacy;
+        throw Invalid();
     }
-    private static ArgumentException Invalid() => new("共通キーは「生成」で作成した32桁の英数字（0〜9、A〜F）を入力してください。");
+    private static ArgumentException Invalid() => new("共通キーは1〜12文字の半角英数字で入力してください。大文字と小文字は区別します（以前の32桁キーも使用できます）。");
     internal static string Mac(string key, params string[] transcript)
     {
-        var bytes = Convert.FromHexString(key);
+        var bytes = key.Length == 32 ? Convert.FromHexString(key) : Encoding.UTF8.GetBytes(key);
         try { return Convert.ToHexString(HMACSHA256.HashData(bytes, JsonSerializer.SerializeToUtf8Bytes(transcript))); }
         finally { CryptographicOperations.ZeroMemory(bytes); }
     }

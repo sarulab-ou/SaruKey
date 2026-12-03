@@ -10,7 +10,7 @@ internal sealed class SharedKeyEditor : UserControl
     private readonly TextBox text = new()
     {
         Dock = DockStyle.Fill, UseSystemPasswordChar = true, MaxLength = 256,
-        PlaceholderText = "操作元と同じ共通キー", AccessibleName = "共通キー"
+        PlaceholderText = "自分で決めた英数字1〜12文字", AccessibleName = "共通キー"
     };
     private readonly Button generate = new() { Text = "生成", AutoSize = true, AccessibleName = "新しい共通キーを生成" };
     private readonly Button copy = new() { Text = "コピー", AutoSize = true, Enabled = false, AccessibleName = "共通キーをコピー" };
@@ -46,12 +46,14 @@ internal sealed class SharedKeyEditor : UserControl
                 var key = SharedConnectionKey.Normalize(Key);
                 if (key.Length != 0) Clipboard.SetText(Format(key));
             }
-            catch (ArgumentException)
-            { MessageBox.Show(FindForm(), "共通キーは「生成」で作成するか、操作元のキーを貼り付けてください。", "SaruKey"); }
+            catch (ArgumentException e)
+            { MessageBox.Show(FindForm(), e.Message, "SaruKey"); }
             catch (ExternalException)
             { MessageBox.Show(FindForm(), "クリップボードが使用中です。もう一度コピーしてください。", "SaruKey"); }
         };
     }
 
-    private static string Format(string key) => string.Join('-', Enumerable.Range(0, key.Length / 4).Select(i => key.Substring(i * 4, 4)));
+    private static string Format(string key) => key.Length == 32
+        ? string.Join('-', Enumerable.Range(0, key.Length / 4).Select(i => key.Substring(i * 4, 4)))
+        : key;
 }

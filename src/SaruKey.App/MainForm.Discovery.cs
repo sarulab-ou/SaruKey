@@ -15,13 +15,13 @@ internal sealed partial class MainForm
             var activeSession = session;
             if (activeTransport == null || activeSession == null || paused) return;
             if (string.IsNullOrWhiteSpace(settings.SharedKey))
-            { Log("接続を停止して共通キーを生成し、接続先の管理者設定にも同じキーを登録してください。"); return; }
+            { Log("接続を停止して共通キーを入力し、接続先の管理者設定にも同じキーを登録してください。「生成」も利用できます。"); return; }
             var token = activeSession.Token;
             Log("LAN内の接続先を探しています…");
             var candidates = (await DiscoveryService.DiscoverReceiversAsync(settings.DiscoveryPort, token))
                 .Where(p => p.DeviceId != settings.DeviceId).ToArray();
             if (candidates.Length == 0)
-            { Log("接続先が見つかりません。接続先で同じ共通キーを保存して受信を開始し、同じLANに接続してください。"); return; }
+            { Log("接続先が見つかりません。接続先の管理者設定で「手動指定」を空欄にして受信を開始してください。両PCが同じLAN（プライベート／ドメイン）かも確認してください。"); return; }
 
             // Read the atomically saved snapshot, not the live transport's mutable assignments.
             var assignments = store.Load().SlotAssignments;

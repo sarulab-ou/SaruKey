@@ -18,7 +18,7 @@ internal static class SettingsStoreTests
         {
             var store = new SettingsStore(directory);
             var fresh = store.Load();
-            Check(fresh.SharedKey.Length == 32 && SharedConnectionKey.Normalize(fresh.SharedKey) == fresh.SharedKey,
+            Check(fresh.SharedKey.Length == 12 && SharedConnectionKey.Normalize(fresh.SharedKey) == fresh.SharedKey,
                 "fresh controller settings have a generated key");
             var file = Path.Combine(directory, "settings.json");
             var legacy = new AppSettings();
@@ -36,6 +36,12 @@ internal static class SettingsStoreTests
             };
             store.Save(Valid());
             Check(store.Load().SlotAssignments[first] == 2, "saved key and trusted slot mapping survive reload");
+            var custom = Valid(); custom.SharedKey = "Study123"; store.Save(custom);
+            Check(store.Load().SharedKey == custom.SharedKey && store.Load().SlotAssignments[first] == 2,
+                "self-chosen key retains case and trust after reload");
+            var oldKey = Valid(); oldKey.SharedKey = "00112233-44556677-8899aabb-ccddeeff"; store.Save(oldKey);
+            Check(store.Load().SharedKey == "00112233445566778899AABBCCDDEEFF" && store.Load().SlotAssignments[first] == 2,
+                "existing hexadecimal key is retained without regeneration");
             void Reject(Action<AppSettings> damage, string name)
             {
                 var settings = Valid(); damage(settings); store.Save(settings);

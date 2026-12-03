@@ -14,14 +14,20 @@ internal static class SharedDiscoveryTests
         int checks = 0;
         void Check(bool condition, string message) { if (!condition) throw new Exception("FAIL discovery: " + message); checks++; Console.WriteLine("PASS discovery: " + message); }
         var desktop = new DesktopInfo([new(0, 0, 1920, 1080)]);
-        var key = SharedConnectionKey.Generate();
-        Check(key.Length == 32 && key.All(char.IsAsciiHexDigit), "generated key has 128-bit hexadecimal encoding");
-        Check(SharedConnectionKey.Normalize(" " + key[..16].ToLowerInvariant() + "-" + key[16..] + " ") == key, "formatted key normalizes without changing secret");
+        var generated = SharedConnectionKey.Generate();
+        Check(generated.Length == 12 && generated.All(char.IsAsciiLetterOrDigit), "generated key is twelve ASCII letters and digits");
+        const string key = "Study123";
+        const string legacyKey = "00112233445566778899AABBCCDDEEFF";
+        Check(SharedConnectionKey.Normalize("  " + key + "  ") == key && SharedConnectionKey.Normalize(key.ToLowerInvariant()) != key,
+            "self-chosen key preserves case and trims only surrounding whitespace");
+        Check(SharedConnectionKey.Normalize("7") == "7" && SharedConnectionKey.Normalize("Ab12Cd34Ef56") == "Ab12Cd34Ef56",
+            "self-chosen keys accept the one and twelve character boundaries");
+        Check(SharedConnectionKey.Normalize(" 00112233-44556677-8899aabb-ccddeeff ") == legacyKey, "formatted legacy key keeps its previous normalization");
         Check(SharedConnectionKey.Normalize("") == "", "blank key retains legacy explicit-host mode");
-        foreach (var invalid in new[] { "1234", new string('G', 32), new string('A', 400) })
+        foreach (var invalid in new[] { "Ab12Cd34Ef567", "Study 123", "Study\t123", "Study-123", "Study_123", "全角１２３", "Study\0", new string('G', 32), new string('A', 400) })
         {
-            try { _ = SharedConnectionKey.Normalize(invalid); throw new Exception("Short/invalid key accepted"); }
-            catch (ArgumentException) { Check(true, "invalid key rejected without echoing secret"); }
+            try { _ = SharedConnectionKey.Normalize(invalid); throw new Exception("Invalid key accepted"); }
+            catch (ArgumentException ex) { Check(!ex.Message.Contains(invalid, StringComparison.Ordinal), "invalid key rejected without echoing secret"); }
         }
         var discoveryPort = UdpPort();
         var controllerSettings = new AppSettings { Role = DeviceRole.Controller, DeviceName = "Discovery controller", SharedKey = key,
@@ -91,7 +97,8 @@ internal static class SharedDiscoveryTests
                 controllerSettings.TrustedDevices.Single(x => x.Id == clientSettings.DeviceId).Fingerprint == selected.Fingerprint,
                 "shared key never overrides an existing changed certificate pin");
 
-            await ReplayInvitationAsync(root, key, desktop, Check, ct);
+            await LegacyKeyConnectionAsync(root, legacyKey, desktop, Check, ct);
+            await ReplayInvitationAsync(root, legacyKey, desktop, Check, ct);
             await WrongTlsKeyAsync(root, desktop, Check, ct);
             await CanceledSelectionAsync(root, key, desktop, Check, ct);
             lock (statuses) Check(!statuses.Any(x => x.Contains(key, StringComparison.Ordinal)), "common key is never printed in status messages");
@@ -104,6 +111,29 @@ internal static class SharedDiscoveryTests
                 try { Directory.Delete(root, true); } catch (IOException) { }
         }
         Console.WriteLine($"All {checks} shared-key discovery checks passed.");
+    }
+
+    private static async Task LegacyKeyConnectionAsync(string root, string key, DesktopInfo desktop, Action<bool, string> check, CancellationToken ct)
+    {
+        int port = UdpPort();
+        var clientSettings = new AppSettings { Role = DeviceRole.Client, SharedKey = "00112233-44556677-8899aabb-ccddeeff", DiscoveryPort = port };
+        var serverSettings = new AppSettings { Role = DeviceRole.Controller, SharedKey = key, DiscoveryPort = port, ControlPort = TcpPort(), BulkPort = TcpPort() };
+        await using var client = new PeerTransport(Path.Combine(root, "legacy-client"));
+        await using var server = new PeerTransport(Path.Combine(root, "legacy-server"));
+        int enrollments = 0;
+        client.ConfirmPairingAsync = request => { Interlocked.Increment(ref enrollments); return Task.FromResult(request.SharedKeyVerified); };
+        server.ConfirmPairingAsync = _ => throw new Exception("Legacy key invitation must not fall back to manual approval");
+        await client.StartAsync(clientSettings, desktop, ct);
+        await server.StartAsync(serverSettings, desktop, ct);
+        var selected = (await DiscoveryService.DiscoverReceiversAsync(port, ct)).Single(x => x.DeviceId == clientSettings.DeviceId);
+        check((await server.ConnectDiscoveredReceiverAsync(selected, 2, ct)).Success && client.Peers.Count == 1,
+            "existing formatted hexadecimal key still establishes discovered mutual TLS");
+        await client.StopAsync();
+        await Until(() => server.Peers.Count == 0, ct);
+        await client.StartAsync(clientSettings, desktop, ct);
+        await Until(() => server.Peers.Count == 1 && client.Peers.Count == 1, ct, 20);
+        check(enrollments == 2 && serverSettings.TrustedDevices.Count == 1 && clientSettings.TrustedDevices.Count == 1,
+            "existing hexadecimal key reconnects with the same certificate trust");
     }
 
     private static async Task ReplayInvitationAsync(string root, string key, DesktopInfo desktop, Action<bool, string> check, CancellationToken ct)
@@ -133,6 +163,10 @@ internal static class SharedDiscoveryTests
             await udp.SendAsync(bytes, ct);
             using var ack = JsonDocument.Parse((await udp.ReceiveAsync(ct)).Buffer);
             check(ack.RootElement.GetProperty("Type").GetString() == "sarukey-invited-2", "fresh valid invitation gets an authenticated acknowledgement");
+            string acknowledgement = Convert.ToHexString(HMACSHA256.HashData(Convert.FromHexString(key),
+                JsonSerializer.SerializeToUtf8Bytes(new[] { "SaruKey receiver invitation acknowledgement v2", proof })));
+            check(ack.RootElement.GetProperty("Proof").GetString() == acknowledgement,
+                "legacy invitation and acknowledgement MACs retain their original hexadecimal key bytes");
             using (var tcp = await listener.AcceptTcpClientAsync(ct)) { }
             await udp.SendAsync(bytes, ct);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct); timeout.CancelAfter(400);
@@ -176,8 +210,8 @@ internal static class SharedDiscoveryTests
 
     private static async Task WrongTlsKeyAsync(string root, DesktopInfo desktop, Action<bool, string> check, CancellationToken ct)
     {
-        var serverSettings = new AppSettings { Role = DeviceRole.Controller, SharedKey = SharedConnectionKey.Generate(), ControlPort = TcpPort(), BulkPort = TcpPort(), DiscoveryPort = UdpPort() };
-        var clientSettings = new AppSettings { Role = DeviceRole.Client, SharedKey = SharedConnectionKey.Generate(), ControllerHost = "127.0.0.1", ControlPort = serverSettings.ControlPort, BulkPort = serverSettings.BulkPort };
+        var serverSettings = new AppSettings { Role = DeviceRole.Controller, SharedKey = "Desk42", ControlPort = TcpPort(), BulkPort = TcpPort(), DiscoveryPort = UdpPort() };
+        var clientSettings = new AppSettings { Role = DeviceRole.Client, SharedKey = "desk42", ControllerHost = "127.0.0.1", ControlPort = serverSettings.ControlPort, BulkPort = serverSettings.BulkPort };
         await using var server = new PeerTransport(Path.Combine(root, "tls-server"));
         await using var client = new PeerTransport(Path.Combine(root, "tls-client"));
         var rejected = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -187,7 +221,7 @@ internal static class SharedDiscoveryTests
         await server.StartAsync(serverSettings, desktop, ct); await client.StartAsync(clientSettings, desktop, ct);
         await rejected.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
         check(client.Peers.Count == 0 && server.Peers.Count == 0 && decisions == 0 && serverSettings.TrustedDevices.Count == 0 && clientSettings.TrustedDevices.Count == 0,
-            "mismatched TLS key proof rejects before pairing callback or pin persistence");
+            "case-mismatched short TLS key rejects before pairing callback or pin persistence");
 
         await client.StopAsync(); clientSettings.SharedKey = serverSettings.SharedKey;
         var unsolicited = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
