@@ -296,3 +296,24 @@ IPヒントは実行中だけ最大3件保持する実装で、上限数はコ�
 | SHA-256 | `2c1237a8c12dee50b4e9d4f445428e628a358902267255840417c02ee98ebe98`。公開`SHA256SUMS`と一致 |
 
 検証用の保存先にダウンロードし、配布物を`artifacts/release-0.2.5/`へ保存しました。[v0.2.5の正式配布](https://github.com/sarulab-ou/SaruKey/releases/tag/v0.2.5)
+
+## v0.2.6の平文TCPモード
+
+WindowsのTLS認証エラーが報告されたため、両PCで選べる平文TCPモードを追加しました。通常のIP指定から、Windowsの受信サービスと同じ種類の非エクスポートRSA鍵を使って端末を相互に登録し、入力と複数レコードに分かれるファイルを転送できることを、同一PC内の試験で確認しました。平文のデータを読み取れること、フレームの改ざん・再送を拒否すること、受信サービスが管理者の選択を保存することも確認しました。既存の相互TLSを使う試験も実行しました。
+
+利用者の2台間の接続、保護画面での操作、実サービス上の更新適用は未確認です。
+
+正式タグの対象コミットは`7db5cb9260fda9f6efe9b716590a74d6f14ee538`です。GitHub Actionsでビルド、テスト、パッケージ生成、正式公開が完了しました。[CI実行結果](https://github.com/sarulab-ou/SaruKey/actions/runs/47029464850)
+
+| 検証 | 結果 |
+|---|---|
+| CI全体ビルド | 成功、警告0・エラー0 |
+| CI通常テスト | 515チェック成功（Core 10、通信35＋発見73、Receiver 56、Service 85、Setup 74、Updater 47、Windows 135） |
+| CI隔離セットアップ | 74チェック成功、NSISの検証用インストーラのコンパイル成功、更新引数11チェック成功 |
+| 正式公開 | `v0.2.6`、draft=false、prerelease=false。`releases/latest`で取得可能 |
+| v0.2.5からの更新 | v0.2.5の公開インストーラから取り出したCore DLLを使用し、v0.2.6の検出、ダウンロード、`SHA256SUMS`との照合に成功 |
+| 版判定 | 同じDLLで現在版0.2.0〜0.2.5を指定すると0.2.6を検出。0.2.6では`UpToDate` |
+| 配布インストーラ | `SaruKey_0.2.6_x64-setup.exe`、70,804,612バイト、ProductVersion／FileVersionともに0.2.6 |
+| SHA-256 | `025c57a7ce2eb23b3269944f6030d6fa33dac0d2118423daedd2ce971a40b77e`。公開`SHA256SUMS`と一致 |
+
+更新試験は検証用の保存先を使用しました。ダウンロードした配布物を`artifacts/release-0.2.6/`へ保存しました。[v0.2.6の正式配布](https://github.com/sarulab-ou/SaruKey/releases/tag/v0.2.6)
