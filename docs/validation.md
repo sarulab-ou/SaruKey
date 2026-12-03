@@ -317,3 +317,24 @@ WindowsのTLS認証エラーが報告されたため、両PCで選べる平文TC
 | SHA-256 | `025c57a7ce2eb23b3269944f6030d6fa33dac0d2118423daedd2ce971a40b77e`。公開`SHA256SUMS`と一致 |
 
 更新試験は検証用の保存先を使用しました。ダウンロードした配布物を`artifacts/release-0.2.6/`へ保存しました。[v0.2.6の正式配布](https://github.com/sarulab-ou/SaruKey/releases/tag/v0.2.6)
+
+## v0.2.7のショートカット再接続と設定整理
+
+Ctrl + Alt + 2〜4で登録済みのPCに再接続し、入力準備が完了してから切り替えるようにしました。Ctrl + Alt + 1で待機を取り消せます。画面の役割名を`master`／`slave`に統一し、PC 1はmaster固定としました。slaveの設定を保存する際は、以前の手動接続先を解除し、共通キーを使用します。PC番号はmasterが決定します。ログ欄には表示を消すボタンを設けました。
+
+同一PC内のUDP・TCP試験で、登録済みPCの切断後にその番号で再接続し、保護画面を模した状態で入力準備が完了した後に、再登録を求めず新しい世代の入力を受け付けることを確認しました。設定試験では、slaveの設定APIで接続先のIPやPC番号を指定しても適用されず、従来の登録情報を維持することを確認しました。実際の2台間の接続、WindowsのCtrl + Alt + Delete画面を使う操作、稼働サービスへの更新適用、ログクリアの実画面操作は未確認です。
+
+正式タグの対象コミットは`3ace7e69ab39ea2919623374e4e491594c2f8548`です。GitHub Actionsでビルド、テスト、パッケージ生成、正式公開が完了しました。[CI実行結果](https://github.com/sarulab-ou/SaruKey/actions/runs/47033311267)
+
+| 検証 | 結果 |
+|---|---|
+| CI全体ビルド | 成功、警告0・エラー0 |
+| CI通常テスト | 517チェック成功（Core 10、通信35＋発見75、Receiver 56、Service 85、Setup 74、Updater 47、Windows 135） |
+| CI隔離セットアップ | 74チェック成功、NSISの検証用インストーラのコンパイル成功、更新引数11チェック成功 |
+| 正式公開 | `v0.2.7`、draft=false、prerelease=false。`releases/latest`で取得可能 |
+| v0.2.6からの更新 | v0.2.6の公開インストーラから取り出したCore DLLを使用し、v0.2.7の検出、ダウンロード、`SHA256SUMS`との照合に成功 |
+| 版判定 | 同じDLLで現在版0.2.0〜0.2.6を指定すると0.2.7を検出。0.2.7では`UpToDate` |
+| 配布インストーラ | `SaruKey_0.2.7_x64-setup.exe`、70,750,160バイト、ProductVersion／FileVersionともに0.2.7 |
+| SHA-256 | `e2174a70d924dbf0f2ad45980d4ae4d8dbe47fcffb8c50752ff81621c7812313`。公開`SHA256SUMS`とGitHubのアセットダイジェストに一致 |
+
+更新試験は検証用の保存先を使用しました。ダウンロードした配布物を`artifacts/release-0.2.7/`へ保存しました。[v0.2.7の正式配布](https://github.com/sarulab-ou/SaruKey/releases/tag/v0.2.7)
