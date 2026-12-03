@@ -49,4 +49,7 @@ public static class KeyMap
             heldUsages.Contains(0xe1) || heldUsages.Contains(0xe5) || heldUsages.Contains(0xe3) || heldUsages.Contains(0xe7)) return 0;
         return usage is >= 0x1e and <= 0x21 ? usage - 0x1d : usage is >= 0x59 and <= 0x5c ? usage - 0x58 : 0;
     }
+
+    public static bool IsSecureAttentionShortcut(int usage, IReadOnlySet<int> heldUsages) =>
+        usage == 0x4d && GetSwitchSlot(0x1e, heldUsages) == 1;
 }

@@ -1,27 +1,20 @@
 ; -*- coding: utf-8 -*-
-; Current-user Modern UI installer, following SaruMD's NSIS distribution style.
 Unicode true
-RequestExecutionLevel user
+RequestExecutionLevel admin
 ManifestDPIAware true
 SetCompressor /SOLID lzma
 SetCompressorDictSize 32
 CRCCheck on
-
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
-!include "FileFunc.nsh"
-!include "WordFunc.nsh"
 !include "x64.nsh"
 !include "Sections.nsh"
-
 !ifndef APP_VERSION
-  !error "Build with scripts/build-installer.ps1"
+  !error "Use scripts/build-installer.ps1"
 !endif
-!define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}"
-!define DESKTOP_SECTION_INDEX 1
-Name "${SHORTCUT_NAME}"
+Name "SaruKey"
 OutFile "${OUTPUT_FILE}"
-InstallDir "$LOCALAPPDATA\Programs\${INSTALL_FOLDER}"
+InstallDir "$PROGRAMFILES64\SaruKey"
 ShowInstDetails show
 ShowUninstDetails show
 VIProductVersion "${APP_VERSION}.0"
@@ -31,13 +24,10 @@ VIAddVersionKey /LANG=1033 "FileDescription" "SaruKey Setup"
 VIAddVersionKey /LANG=1033 "FileVersion" "${APP_VERSION}"
 VIAddVersionKey /LANG=1033 "ProductVersion" "${APP_VERSION}"
 VIAddVersionKey /LANG=1033 "LegalCopyright" "SaruLab"
-
-Var AppMutexHandle
-
+Var SetupArguments
+Var BootstrapDir
+Var BootstrapOwned
 !define MUI_ABORTWARNING
-!define MUI_FINISHPAGE_RUN
-!define MUI_FINISHPAGE_RUN_FUNCTION LaunchInstalledApp
-!define MUI_FINISHPAGE_RUN_NOTCHECKED
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_INSTFILES
@@ -47,268 +37,133 @@ Var AppMutexHandle
 !insertmacro MUI_UNPAGE_FINISH
 !insertmacro MUI_LANGUAGE "Japanese"
 !insertmacro MUI_LANGUAGE "English"
-
-LangString AppFiles ${LANG_JAPANESE} "SaruKey 本体（必須）"
-LangString AppFiles ${LANG_ENGLISH} "SaruKey application (required)"
-LangString DesktopShortcut ${LANG_JAPANESE} "デスクトップにショートカットを作成"
-LangString DesktopShortcut ${LANG_ENGLISH} "Create a desktop shortcut"
-LangString AppRunning ${LANG_JAPANESE} "SaruKey またはセットアップが起動中です。通知領域の SaruKey メニューから「終了」を選択してから、再試行してください。"
-LangString AppRunning ${LANG_ENGLISH} "SaruKey or its setup is running. Choose Exit from the SaruKey tray menu, then retry."
-LangString UnsafePath ${LANG_JAPANESE} "インストール先が正しくないか、リンクが含まれています。セットアップを中止しました。"
-LangString UnsafePath ${LANG_ENGLISH} "The installation path is unexpected or contains a link. Setup was stopped."
-LangString WrongRegistry ${LANG_JAPANESE} "登録されたインストール先が一致しません。削除は行いません。"
-LangString WrongRegistry ${LANG_ENGLISH} "The registered installation path does not match. No files will be removed."
-LangString Downgrade ${LANG_JAPANESE} "新しいバージョンが既にインストールされています。古いバージョンへの変更は行いません。"
-LangString Downgrade ${LANG_ENGLISH} "A newer version is already installed. Downgrading is not allowed."
-LangString InstallFailed ${LANG_JAPANESE} "ファイルを書き込めませんでした。空き容量とアクセス権を確認して再実行してください。"
-LangString InstallFailed ${LANG_ENGLISH} "A file could not be written. Check free space and permissions, then run setup again."
-LangString RemoveFailed ${LANG_JAPANESE} "使用中のファイルを削除できませんでした。アプリを終了し、アンインストールを再実行してください。"
-LangString RemoveFailed ${LANG_ENGLISH} "An installed file could not be removed. Close the application and retry uninstalling."
-LangString NeedX64 ${LANG_JAPANESE} "このセットアップには 64 ビット版 Windows が必要です。"
-LangString NeedX64 ${LANG_ENGLISH} "This setup requires 64-bit Windows."
-
-!macro DEFINE_HELPERS PREFIX
-Function ${PREFIX}SelectLanguage
+LangString CoreFiles ${LANG_JAPANESE} "SaruKey と受信サービス（必須）"
+LangString CoreFiles ${LANG_ENGLISH} "SaruKey and receiver services (required)"
+LangString DesktopLink ${LANG_JAPANESE} "全ユーザーのデスクトップにショートカットを作成"
+LangString DesktopLink ${LANG_ENGLISH} "Create an all-users desktop shortcut"
+LangString SasOption ${LANG_JAPANESE} "サービスから Ctrl+Alt+Del の送信を許可（既存の制限は変更しません）"
+LangString SasOption ${LANG_ENGLISH} "Allow service Ctrl+Alt+Del requests (preserve existing restrictions)"
+LangString Failed ${LANG_JAPANESE} "セットアップに失敗しました。SaruKey を終了して再試行してください。詳細: C:\ProgramData\SaruKey\Setup\setup.log"
+LangString Failed ${LANG_ENGLISH} "Setup failed. Exit SaruKey and retry. Details: C:\ProgramData\SaruKey\Setup\setup.log"
+!macro INIT PREFIX HELPER
+Function ${PREFIX}.onInit
+  SetRegView 64
+  SetShellVarContext all
   System::Call 'kernel32::GetUserDefaultUILanguage() i .r0'
   IntOp $0 $0 & 0x3ff
-  StrCmp $0 17 japanese
   StrCpy $LANGUAGE ${LANG_ENGLISH}
-  Return
-  japanese:
+  StrCmp $0 17 0 +2
   StrCpy $LANGUAGE ${LANG_JAPANESE}
-FunctionEnd
-
-Function ${PREFIX}AcquireAppMutex
-  retry:
-  System::Call 'kernel32::CreateMutexW(p 0, i 0, w "${APP_MUTEX}") p .r0 ?e'
-  Pop $1
-  StrCmp $0 0 busy
-  StrCmp $1 183 existing acquired
-  existing:
-    System::Call 'kernel32::CloseHandle(p r0)'
-  busy:
-    IfSilent cancel
-    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(AppRunning)" IDRETRY retry
-  cancel:
-    SetErrorLevel 2
-    Quit
-  acquired:
-    StrCpy $AppMutexHandle $0
-FunctionEnd
-
-Function ${PREFIX}ReleaseAppMutex
-  StrCmp $AppMutexHandle "" done
-  System::Call 'kernel32::CloseHandle(p $AppMutexHandle)'
-  StrCpy $AppMutexHandle ""
-  done:
-FunctionEnd
-
-; Checks the full path and every existing ancestor before file writes/deletes.
-; The generated command manifest contains literal relative paths only.
-Function ${PREFIX}ValidatePayloadPath
-  Pop $2
-  ; NSIS GetFullPathName requires an existing parent. The Win32 equivalent
-  ; normalizes fresh-install paths before any directory is created.
-  System::Call 'kernel32::GetFullPathNameW(w r2, i ${NSIS_MAX_STRLEN}, w .r4, p 0) i .r3'
-  StrCmp $3 0 unsafe
-  IntCmp $3 ${NSIS_MAX_STRLEN} unsafe normalized unsafe
-  normalized:
-  StrCpy $2 $4
-  StrLen $3 "$INSTDIR\"
-  StrCpy $4 $2 $3
-  StrCmp $4 "$INSTDIR\" parent_loop unsafe
-  parent_loop:
-    System::Call 'kernel32::GetFileAttributesW(w r2) i .r3'
-    IntCmp $3 -1 next
-    IntOp $3 $3 & 0x400
-    IntCmp $3 0 next unsafe unsafe
-  next:
-    ${GetParent} "$2" $2
-    StrCmp $2 "" done parent_loop
-  unsafe:
-    IfSilent +2
-    MessageBox MB_OK|MB_ICONSTOP "$(UnsafePath)"
-    SetErrorLevel 3
-    Quit
-  done:
-FunctionEnd
-
-Function ${PREFIX}ValidateInstallDirectory
-  System::Call 'kernel32::GetFullPathNameW(w "$LOCALAPPDATA\Programs\${INSTALL_FOLDER}", i ${NSIS_MAX_STRLEN}, w .r0, p 0) i .r5'
-  StrCmp $5 0 unsafe
-  IntCmp $5 ${NSIS_MAX_STRLEN} unsafe expected_normalized unsafe
-  expected_normalized:
-  System::Call 'kernel32::GetFullPathNameW(w "$INSTDIR", i ${NSIS_MAX_STRLEN}, w .r1, p 0) i .r5'
-  StrCmp $5 0 unsafe
-  IntCmp $5 ${NSIS_MAX_STRLEN} unsafe destination_normalized unsafe
-  destination_normalized:
-  StrCpy $INSTDIR $1
-  StrCmp $INSTDIR $0 same unsafe
-  same:
-    Push "$INSTDIR\SaruKey.exe"
-    Call ${PREFIX}ValidatePayloadPath
-    Return
-  unsafe:
-    IfSilent +2
-    MessageBox MB_OK|MB_ICONSTOP "$(UnsafePath)"
-    SetErrorLevel 3
-    Quit
-FunctionEnd
-!macroend
-
-!insertmacro DEFINE_HELPERS ""
-!insertmacro DEFINE_HELPERS "un."
-
-Function .onInit
-  SetShellVarContext current
-  SetRegView 64
-  Call SelectLanguage
   ${IfNot} ${RunningX64}
-    IfSilent +2
-    MessageBox MB_OK|MB_ICONSTOP "$(NeedX64)"
     SetErrorLevel 4
     Quit
   ${EndIf}
-  Call ValidateInstallDirectory
-  Call AcquireAppMutex
-  ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
-  StrCmp $0 "" version_check
-  StrCmp $0 $INSTDIR version_check
-    IfSilent +2
-    MessageBox MB_OK|MB_ICONSTOP "$(UnsafePath)"
+  ; NSIS uses a 32-bit Unicode stub. Set this elevated process's default owner
+  ; to Administrators before extracting files, so the unelevated identity does
+  ; not retain implicit owner/WRITE_DAC rights on helper DLLs or Uninstall.exe.
+  System::Call 'kernel32::GetCurrentProcess() p .r0'
+  System::Call 'advapi32::OpenProcessToken(p r0, i 0x0080, *p .r1) i .r4'
+  StrCmp $4 0 owner_failed
+  System::Call 'advapi32::ConvertStringSidToSidW(w "S-1-5-32-544", *p .r2) i .r4'
+  StrCmp $4 0 owner_close
+  System::Call '*(p r2) p .r3'
+  System::Call 'advapi32::SetTokenInformation(p r1, i 4, p r3, i ${NSIS_PTR_SIZE}) i .r4'
+  System::Free $3
+  System::Call 'kernel32::LocalFree(p r2)'
+  owner_close:
+  System::Call 'kernel32::CloseHandle(p r1)'
+  StrCmp $4 0 owner_failed owner_ready
+  owner_failed:
+    SetErrorLevel 6
+    Quit
+  owner_ready:
+  ; Fixed machine path: /D cannot target an unrelated directory.
+  StrCmp $INSTDIR "$PROGRAMFILES64\SaruKey" +3
     SetErrorLevel 3
     Quit
-  version_check:
-  ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "DisplayVersion"
-  StrCmp $0 "" executable_check
-  ${VersionCompare} $0 "${APP_VERSION}" $1
-  StrCmp $1 1 downgrade executable_check
-  executable_check:
-  IfFileExists "$INSTDIR\SaruKey.exe" 0 version_done
-  ${GetFileVersion} "$INSTDIR\SaruKey.exe" $0
-  StrCmp $0 "" version_done
-  ${VersionCompare} $0 "${APP_VERSION}.0" $1
-  StrCmp $1 1 downgrade version_done
-  downgrade:
-    IfSilent +2
-    MessageBox MB_OK|MB_ICONSTOP "$(Downgrade)"
-    SetErrorLevel 5
-    Quit
-  version_done:
-  ${GetParameters} $0
-  ${GetOptions} $0 "/DESKTOP=" $1
-  StrCmp $1 "1" 0 desktop_done
-    SectionSetFlags ${DESKTOP_SECTION_INDEX} ${SF_SELECTED}
-  desktop_done:
 FunctionEnd
-
-Function CheckInstallErrors
-  IfErrors failed done
+Function ${HELPER}CleanupBootstrap
+  StrCmp $BootstrapOwned "1" 0 done
+  SetOutPath "$TEMP"
+  ExecWait `"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -Command "${BOOTSTRAP_CLEAN}"` $0
+  StrCmp $0 0 0 done
+  StrCpy $BootstrapOwned ""
+  done:
+FunctionEnd
+Function ${PREFIX}.onGUIEnd
+  Call ${HELPER}CleanupBootstrap
+FunctionEnd
+!macroend
+!insertmacro INIT "" ""
+!insertmacro INIT "un" "un."
+Section "$(CoreFiles)" CoreSection
+  SectionIn RO
+  StrCpy $BootstrapDir "$PROGRAMFILES64\SaruKey.Setup.${BOOTSTRAP_ID}"
+  ClearErrors
+  ExecWait `"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -Command "${BOOTSTRAP_CREATE}"` $0
+  IfErrors bootstrap_failed
+  StrCmp $0 0 bootstrap_ready
+  bootstrap_failed:
+    SetErrorLevel 6
+    Abort
+  bootstrap_ready:
+  StrCpy $BootstrapOwned "1"
+  !include "${GENERATED_DIR}\extract-payload.nsh"
+  ClearErrors
+  WriteUninstaller "$BootstrapDir\payload\Uninstall.exe"
+  IfErrors 0 +3
+    SetErrorLevel 6
+    Abort
+  StrCpy $SetupArguments ""
+  SectionGetFlags 1 $0
+  IntOp $0 $0 & ${SF_SELECTED}
+  StrCmp $0 0 +2
+    StrCpy $SetupArguments "$SetupArguments --desktop"
+  SectionGetFlags 2 $0
+  IntOp $0 $0 & ${SF_SELECTED}
+  StrCmp $0 0 +2
+    StrCpy $SetupArguments "$SetupArguments --enable-sas"
+  ; RequestExecutionLevel admin has already completed UAC before this helper
+  ; can stage files, stop services, replace the installation, or change policy.
+  ClearErrors
+  ExecWait '"$BootstrapDir\payload\SaruKey.Setup.exe" install --payload "$BootstrapDir\payload" $SetupArguments' $0
+  IfErrors failed
+  StrCmp $0 0 done
   failed:
+    Call CleanupBootstrap
     IfSilent +2
-    MessageBox MB_OK|MB_ICONSTOP "$(InstallFailed)"
+      MessageBox MB_OK|MB_ICONSTOP "$(Failed)"
     SetErrorLevel 6
     Abort
   done:
-FunctionEnd
-
-Function .onGUIEnd
-  Call ReleaseAppMutex
-FunctionEnd
-
-Function LaunchInstalledApp
-  Call ReleaseAppMutex
-  Exec '"$INSTDIR\SaruKey.exe"'
-FunctionEnd
-
-Section "$(AppFiles)" CoreSection
-  SectionIn RO
-  Call ValidateInstallDirectory
-  SetOverwrite on
-  !include "${GENERATED_DIR}\install-files.nsh"
-  Push "$INSTDIR\.sarukey-installed-files.txt"
-  Call ValidatePayloadPath
-  ClearErrors
-  SetOutPath "$INSTDIR"
-  Call CheckInstallErrors
-  ClearErrors
-  File /oname=.sarukey-installed-files.txt "${GENERATED_DIR}\installed-files.txt"
-  Call CheckInstallErrors
-  Push "$INSTDIR\Uninstall.exe"
-  Call ValidatePayloadPath
-  ClearErrors
-  WriteUninstaller "$INSTDIR\Uninstall.exe"
-  Call CheckInstallErrors
-  ClearErrors
-  CreateDirectory "$SMPROGRAMS\${SHORTCUT_NAME}"
-  CreateShortcut "$SMPROGRAMS\${SHORTCUT_NAME}\${SHORTCUT_NAME}.lnk" "$INSTDIR\SaruKey.exe"
-  CreateShortcut "$SMPROGRAMS\${SHORTCUT_NAME}\Uninstall.lnk" "$INSTDIR\Uninstall.exe"
-  Call CheckInstallErrors
-  ClearErrors
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${SHORTCUT_NAME}"
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${APP_VERSION}"
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "Publisher" "SaruLab"
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" '"$INSTDIR\SaruKey.exe",0'
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "URLInfoAbout" "https://github.com/sarulab-ou/SaruKey"
-  WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
-  WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
-  WriteRegDWORD HKCU "${UNINSTALL_KEY}" "EstimatedSize" ${INSTALL_SIZE_KB}
-  Call CheckInstallErrors
+  Call CleanupBootstrap
 SectionEnd
-
-Section /o "$(DesktopShortcut)" DesktopSection
-  ClearErrors
-  CreateShortcut "$DESKTOP\${SHORTCUT_NAME}.lnk" "$INSTDIR\SaruKey.exe"
-  WriteRegDWORD HKCU "${UNINSTALL_KEY}" "DesktopShortcut" 1
-  Call CheckInstallErrors
+Section /o "$(DesktopLink)" DesktopSection
 SectionEnd
-!if ${DesktopSection} != ${DESKTOP_SECTION_INDEX}
-  !error "Desktop shortcut section index changed"
-!endif
-
-Function un.onInit
-  SetShellVarContext current
-  SetRegView 64
-  Call un.SelectLanguage
-  Call un.ValidateInstallDirectory
-  ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
-  StrCmp $0 $INSTDIR registered
-    IfSilent +2
-    MessageBox MB_OK|MB_ICONSTOP "$(WrongRegistry)"
-    SetErrorLevel 3
-    Quit
-  registered:
-  Call un.AcquireAppMutex
-FunctionEnd
-
-Function un.onGUIEnd
-  Call un.ReleaseAppMutex
-FunctionEnd
-
+Section /o "$(SasOption)" SasSection
+SectionEnd
 Section "Uninstall"
-  Call un.ValidateInstallDirectory
-  !include "${GENERATED_DIR}\uninstall-files.nsh"
-  ReadRegDWORD $0 HKCU "${UNINSTALL_KEY}" "DesktopShortcut"
-  IntCmp $0 1 0 no_desktop no_desktop
-    Delete "$DESKTOP\${SHORTCUT_NAME}.lnk"
-  no_desktop:
-  Delete "$SMPROGRAMS\${SHORTCUT_NAME}\${SHORTCUT_NAME}.lnk"
-  Delete "$SMPROGRAMS\${SHORTCUT_NAME}\Uninstall.lnk"
-  RMDir "$SMPROGRAMS\${SHORTCUT_NAME}"
-  ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APP_ID}"
-  StrCmp $0 '"$INSTDIR\SaruKey.exe" --minimized' 0 keep_run
-    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APP_ID}"
-  keep_run:
-  Push "$INSTDIR\.sarukey-installed-files.txt"
-  Call un.ValidatePayloadPath
-  Delete "$INSTDIR\.sarukey-installed-files.txt"
-  Push "$INSTDIR\Uninstall.exe"
-  Call un.ValidatePayloadPath
-  Delete "$INSTDIR\Uninstall.exe"
-  DeleteRegKey HKCU "${UNINSTALL_KEY}"
-  ; Never recursively remove the installation directory or user data.
-  RMDir "$INSTDIR"
+  StrCpy $BootstrapDir "$PROGRAMFILES64\SaruKey.Setup.${BOOTSTRAP_ID}"
+  ClearErrors
+  ExecWait `"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -Command "${BOOTSTRAP_CREATE}"` $0
+  IfErrors bootstrap_failed
+  StrCmp $0 0 bootstrap_ready
+  bootstrap_failed:
+    SetErrorLevel 6
+    Abort
+  bootstrap_ready:
+  StrCpy $BootstrapOwned "1"
+  !include "${GENERATED_DIR}\extract-helper.nsh"
+  ClearErrors
+  ExecWait '"$BootstrapDir\helper\SaruKey.Setup.exe" uninstall' $0
+  IfErrors failed
+  StrCmp $0 0 done
+  failed:
+    Call un.CleanupBootstrap
+    IfSilent +2
+      MessageBox MB_OK|MB_ICONSTOP "$(Failed)"
+    SetErrorLevel 6
+    Abort
+  done:
+  Call un.CleanupBootstrap
 SectionEnd

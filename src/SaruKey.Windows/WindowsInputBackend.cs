@@ -29,6 +29,8 @@ public sealed class WindowsInputBackend : IInputBackend
     public BackendCapabilities Capabilities => new(true, true, true, true);
     public event Action<InputEvent>? InputCaptured;
     public event Action<int>? SwitchRequested;
+    public event Action? SecureAttentionRequested;
+    public bool SessionAvailable => _available;
     public event Action<bool>? SessionAvailableChanged;
     public event Action<DesktopInfo>? DesktopChanged;
     public event Action<string>? Diagnostic;
@@ -57,6 +59,7 @@ public sealed class WindowsInputBackend : IInputBackend
             WTSRegisterSessionNotification(_window.Handle, 0);
             _desktopProc = (_, _, _, _, _, _, _) => UpdateAvailability();
             _desktopHook = SetWinEventHook(0x0020, 0x0020, 0, _desktopProc, 0, 0, 0);
+            UpdateAvailability();
             if (_capture)
             {
                 _keyboardProc = KeyboardHook;
@@ -145,7 +148,8 @@ public sealed class WindowsInputBackend : IInputBackend
                 return 1;
             }
             var digit = KeyMap.GetSwitchSlot(usage, _physicalKeys);
-            if (down && digit != 0)
+            var secureAttention = _remote && KeyMap.IsSecureAttentionShortcut(usage, _physicalKeys);
+            if (down && (digit != 0 || secureAttention))
             {
                 _shortcutKeys.Add(usage);
                 foreach (var modifier in _physicalKeys.Where(k => k is 0xe0 or 0xe4 or 0xe2 or 0xe6).ToArray())
@@ -155,7 +159,12 @@ public sealed class WindowsInputBackend : IInputBackend
                 }
                 // Clear modifiers already forwarded before recognizing the chord.
                 RaiseInput(new InputEvent(InputKind.Reset));
-                try { SwitchRequested?.Invoke(digit); } catch (Exception ex) { Report(ex.Message); }
+                try
+                {
+                    if (secureAttention) SecureAttentionRequested?.Invoke();
+                    else SwitchRequested?.Invoke(digit);
+                }
+                catch (Exception ex) { Report(ex.Message); }
                 return 1;
             }
             if (usage != 0) RaiseInput(new InputEvent(down ? InputKind.KeyDown : InputKind.KeyUp, usage));
@@ -334,6 +343,12 @@ public sealed class WindowsInputBackend : IInputBackend
     private void UpdateAvailability()
     {
         bool available = !_locked && !_desktopInvalid;
+        using (var process = System.Diagnostics.Process.GetCurrentProcess())
+        {
+            var console = Services.DesktopNative.ActiveConsoleSessionId;
+            available &= process.SessionId > 0 && (uint)process.SessionId == console &&
+                !Services.SessionSecurity.Query(console).IsSecure("Default");
+        }
         var desktop = OpenInputDesktop(0, false, 1);
         if (desktop == 0) available = false;
         else

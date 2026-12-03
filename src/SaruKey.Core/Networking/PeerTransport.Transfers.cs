@@ -35,7 +35,8 @@ public sealed partial class PeerTransport
                 break;
             default: throw new InvalidDataException("Unsupported clipboard format.");
         }
-        var offer = new ClipboardOffer(Guid.NewGuid().ToString("N"), 0, _settings.DeviceId, content.Kind, length, name, target);
+        var offer = new ClipboardOffer(Guid.NewGuid().ToString("N"), 0, _settings.DeviceId, content.Kind, length, name, target,
+            Volatile.Read(ref _receiverState)!.Epoch);
         ValidateOffer(offer);
         return new(offer, bytes, path);
     }
@@ -44,11 +45,14 @@ public sealed partial class PeerTransport
     {
         if (!Guid.TryParseExact(offer.TransferId, "N", out _) || !Guid.TryParseExact(offer.OriginId, "N", out _) ||
             (offer.TargetId is not null && !Guid.TryParseExact(offer.TargetId, "N", out _)) ||
-            !Enum.IsDefined(offer.Kind) || offer.Version < 0 || offer.Length < 0 ||
+            !Enum.IsDefined(offer.Kind) || offer.Version < 0 || offer.Length < 0 || offer.OriginEpoch <= 0 ||
             offer.Length > (offer.Kind == ClipboardKind.File ? MaximumFileBytes : MaximumClipboardBytes))
             throw new InvalidDataException("Invalid transfer offer or transfer exceeds the size limit.");
         if (offer.Kind == ClipboardKind.Text && offer.Length > MaximumTextCharacters * 3L)
             throw new InvalidDataException("Text clipboard exceeds the supported limit.");
+        if (offer.RecipientEpochs is not null && (offer.RecipientEpochs.Count > 4 ||
+            offer.RecipientEpochs.Any(p => !Guid.TryParseExact(p.Key, "N", out _) || p.Value < 0)))
+            throw new InvalidDataException("Invalid clipboard receiver epochs.");
         if (offer.Kind == ClipboardKind.File) ValidateFileName(offer.FileName);
         if (offer.Kind == ClipboardKind.Png && offer.Length < 24) throw new InvalidDataException("Invalid PNG image.");
     }
@@ -83,7 +87,9 @@ public sealed partial class PeerTransport
         try
         {
             if (_knownOffers.ContainsKey(proposed.TransferId)) throw new InvalidDataException("Duplicate transfer identifier.");
-            var granted = proposed with { Version = ++_version };
+            var epochs = _connections.ToDictionary(p => p.Key, p => p.Value.State.Epoch);
+            epochs[_settings.DeviceId] = Volatile.Read(ref _receiverState)!.Epoch;
+            var granted = proposed with { Version = ++_version, RecipientEpochs = epochs };
             _activeOffer = granted;
             RememberOffer(granted);
             foreach (var peer in _connections.Values)
@@ -105,12 +111,14 @@ public sealed partial class PeerTransport
     }
 
     private bool IsCurrent(ClipboardOffer offer) =>
-        _settings.ClipboardEnabled && Volatile.Read(ref _activeOffer)?.TransferId == offer.TransferId &&
+        _settings.ClipboardEnabled && LocalClipboardAvailable &&
+        offer.RecipientEpochs?.GetValueOrDefault(_settings.DeviceId, -1) == Volatile.Read(ref _receiverState)!.Epoch &&
+        Volatile.Read(ref _activeOffer)?.TransferId == offer.TransferId &&
         Volatile.Read(ref _pendingLocalTransfer) is null;
 
     private async Task ForwardPayloadAsync(ClipboardOffer offer, Payload payload, string? exclude, CancellationToken ct)
     {
-        var recipients = _connections.Values.Where(p => p.SharingEnabled && p.Info.Id != exclude &&
+        var recipients = _connections.Values.Where(p => p.SharingEnabled && ClipboardAvailable(p.State) && p.Info.Id != exclude &&
             (offer.TargetId is null || offer.TargetId == p.Info.Id)).ToArray();
         await Task.WhenAll(recipients.Select(async peer =>
         {
@@ -127,7 +135,7 @@ public sealed partial class PeerTransport
         await bulk.WriteLock.WaitAsync(linked.Token).ConfigureAwait(false);
         try
         {
-            if (!IsCurrent(offer)) return;
+            if (!IsCurrent(offer) || !ClipboardAvailable(peer.State) || offer.RecipientEpochs?.GetValueOrDefault(peer.Info.Id, -1) != peer.State.Epoch) return;
             using var source = payload.Bytes is not null
                 ? (Stream)new MemoryStream(payload.Bytes, false)
                 : new FileStream(payload.Path!, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
@@ -139,7 +147,7 @@ public sealed partial class PeerTransport
         catch
         {
             // A partially written byte stream cannot be reused at an unknown frame boundary.
-            peer.Abort();
+            peer.CloseBulk();
             throw;
         }
         finally { bulk.WriteLock.Release(); }
@@ -159,11 +167,17 @@ public sealed partial class PeerTransport
             long started = Environment.TickCount64;
             while (!_knownOffers.ContainsKey(offer.TransferId) && Environment.TickCount64 - started < 3000)
                 await Task.Delay(10, ct).ConfigureAwait(false);
-            if (!_knownOffers.TryGetValue(offer.TransferId, out var authorized) || authorized != offer)
+            if (!_knownOffers.TryGetValue(offer.TransferId, out var authorized) || !SameOffer(authorized, offer))
                 throw new InvalidDataException("Transfer was not authorized by the current control session.");
             await ReceivePayloadAsync(peer, channel, offer, ct).ConfigureAwait(false);
         }
     }
+
+    private static bool SameOffer(ClipboardOffer a, ClipboardOffer b) =>
+        a.TransferId == b.TransferId && a.Version == b.Version && a.OriginId == b.OriginId && a.OriginEpoch == b.OriginEpoch &&
+        a.Kind == b.Kind && a.Length == b.Length && a.FileName == b.FileName && a.TargetId == b.TargetId &&
+        a.RecipientEpochs is not null && b.RecipientEpochs is not null &&
+        a.RecipientEpochs.OrderBy(x => x.Key).SequenceEqual(b.RecipientEpochs.OrderBy(x => x.Key));
 
     private async Task ReceivePayloadAsync(Connection peer, BulkChannel channel, ClipboardOffer offer, CancellationToken ct)
     {

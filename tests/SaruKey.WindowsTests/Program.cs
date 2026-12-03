@@ -46,6 +46,11 @@ Check(KeyMap.GetSwitchSlot(0x1e, new HashSet<int> {0xe2}) == 0, "Alt alone is no
 Check(KeyMap.GetSwitchSlot(0x1e, new HashSet<int> {0xe0,0xe2,0xe1}) == 0, "extra Shift does not change targets");
 Check(KeyMap.GetSwitchSlot(0x1e, new HashSet<int> {0xe0,0xe2,0xe7}) == 0, "extra Windows key does not change targets");
 Check(KeyMap.GetSwitchSlot(0x22, leftModifiers) == 0, "Ctrl+Alt+5 is not consumed");
+Check(KeyMap.IsSecureAttentionShortcut(0x4d, leftModifiers), "Ctrl+Alt+End requests remote SAS");
+Check(KeyMap.IsSecureAttentionShortcut(0x4d, rightModifiers), "right Ctrl+Alt+End requests remote SAS");
+Check(!KeyMap.IsSecureAttentionShortcut(0x59, leftModifiers), "keypad1 is not remote SAS");
+Check(!KeyMap.IsSecureAttentionShortcut(0x4d, new HashSet<int>{0xe0}), "End requires both modifiers");
+Check(!KeyMap.IsSecureAttentionShortcut(0x4d, new HashSet<int>{0xe0,0xe2,0xe1}), "extra Shift prevents SAS");
 Check(KeyMap.GetSwitchSlot(KeyMap.ToUsage(0x4f,false,0x23),leftModifiers) == 1, "keypad 1 works with NumLock off");
 var firstDesktop = new DesktopInfo([new(-1920, 0, 1920, 1080, 1), new(0, 0, 2560, 1440, 1.5)]);
 Check(WindowsInputBackend.SameDesktopGeometry(firstDesktop, new DesktopInfo(firstDesktop.Screens.Reverse().ToArray())), "monitor enumeration order is not a geometry change");

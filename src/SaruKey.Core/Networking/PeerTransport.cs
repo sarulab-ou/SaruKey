@@ -8,6 +8,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Threading.Channels;
+using SaruKey.Core.Services;
 
 namespace SaruKey.Core.Networking;
 
@@ -20,6 +21,7 @@ public sealed partial class PeerTransport : IPeerTransport
     private readonly string _dataDirectory;
     private readonly Action<AppSettings>? _saveSettings;
     private readonly X509Certificate2 _certificate;
+    private readonly bool _ownsCertificate;
     private readonly ConcurrentDictionary<string, Connection> _connections = new();
     private readonly ConcurrentDictionary<int, Task> _tasks = new();
     private readonly ConcurrentDictionary<string, TaskCompletionSource<ClipboardOffer>> _proposals = new();
@@ -39,13 +41,17 @@ public sealed partial class PeerTransport : IPeerTransport
     private int _taskNumber;
     private string? _pendingLocalTransfer;
     private bool _disposed;
+    private ReceiverState? _receiverState;
+    private readonly ConcurrentDictionary<string, TaskCompletionSource<RemoteCommandResult>> _commands = new();
     private volatile bool _authenticationFailed;
 
-    public PeerTransport(string dataDirectory, Action<AppSettings>? saveSettings = null)
+    public PeerTransport(string dataDirectory, Action<AppSettings>? saveSettings = null, X509Certificate2? certificate = null)
     {
         _dataDirectory = Path.GetFullPath(dataDirectory);
         _saveSettings = saveSettings;
-        _certificate = DeviceIdentity.LoadOrCreate(_dataDirectory);
+        _ownsCertificate = certificate is null;
+        _certificate = certificate ?? DeviceIdentity.LoadOrCreate(_dataDirectory);
+        if (!_certificate.HasPrivateKey) throw new ArgumentException("The device certificate must include its private key.", nameof(certificate));
         LocalFingerprint = WireProtocol.Fingerprint(_certificate);
         Directory.CreateDirectory(Path.Combine(_dataDirectory, "received"));
     }
@@ -56,9 +62,12 @@ public sealed partial class PeerTransport : IPeerTransport
     public event Action<string, ClipboardContent>? ClipboardReceived;
     public event Action<TransferProgress>? TransferProgressChanged;
     public event Action<string>? StatusChanged;
+    public event Action<string, ReceiverState>? PeerStateChanged;
     public Func<PairingRequest, Task<bool>>? ConfirmPairingAsync { get; set; }
     public string LocalFingerprint { get; }
     public IReadOnlyList<DeviceInfo> Peers => _connections.Values.Select(p => p.Info).OrderBy(p => p.Slot).ToArray();
+    public IReadOnlyDictionary<string, ReceiverState> PeerStates => _connections.ToDictionary(p => p.Key, p => p.Value.State);
+    public Func<long, CancellationToken, Task<RemoteCommandResult>>? SecureAttentionHandler { get; set; }
 
     public Task StartAsync(AppSettings settings, DesktopInfo desktop, CancellationToken cancellationToken = default)
     {
@@ -72,6 +81,7 @@ public sealed partial class PeerTransport : IPeerTransport
         WireProtocol.ValidateIdentity(new() { Type = "hello", Id = settings.DeviceId, Name = settings.DeviceName, Desktop = desktop });
         _settings = settings;
         _desktop = desktop;
+        _receiverState ??= new(1, true, false, true, false, desktop, "通常デスクトップ");
         _authenticationFailed = false;
         _stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         if (settings.Role == DeviceRole.Controller)
@@ -110,7 +120,9 @@ public sealed partial class PeerTransport : IPeerTransport
         if (_settings.Role != DeviceRole.Controller) throw new InvalidOperationException("Only the controller may send input.");
         if (!_connections.TryGetValue(peerId, out var peer)) throw new IOException("The selected computer is disconnected.");
         ValidateInput(input);
-        peer.Enqueue(new() { Type = "input", Input = input });
+        var state = peer.State;
+        if (!state.Ready || input.ReceiverEpoch != 0 && input.ReceiverEpoch != state.Epoch) return Task.CompletedTask;
+        peer.Enqueue(new() { Type = "input", Epoch = state.Epoch, Input = input with { ReceiverEpoch = state.Epoch } });
         return Task.CompletedTask;
     }
 
@@ -118,7 +130,7 @@ public sealed partial class PeerTransport : IPeerTransport
         CancellationToken cancellationToken = default)
     {
         if (_stop is null || _stop.IsCancellationRequested) return;
-        if (!_settings.ClipboardEnabled) { Status("クリップボード・ファイル共有は無効です。"); return; }
+        if (!_settings.ClipboardEnabled || !LocalClipboardAvailable) { Status("クリップボード・ファイル共有は無効です。"); return; }
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stop.Token);
         var ct = linked.Token;
         var payload = PreparePayload(content, targetPeerId);
@@ -157,9 +169,10 @@ public sealed partial class PeerTransport : IPeerTransport
         _controlListener?.Stop(); _bulkListener?.Stop(); _discovery?.Dispose();
         foreach (var peer in _connections.Values) peer.Abort();
         foreach (var proposal in _proposals.Values) proposal.TrySetCanceled();
+        foreach (var command in _commands.Values) command.TrySetCanceled();
         try { await Task.WhenAll(_tasks.Values.ToArray()).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); }
         catch (Exception e) when (e is OperationCanceledException or TimeoutException or IOException or SocketException) { }
-        _connections.Clear(); _proposals.Clear(); _knownOffers.Clear();
+        _connections.Clear(); _proposals.Clear(); _knownOffers.Clear(); _commands.Clear();
         _activeOffer = null; _version = 0; _pendingLocalTransfer = null;
         stop.Dispose(); _stop = null;
         Status("接続を終了しました。");
@@ -170,7 +183,7 @@ public sealed partial class PeerTransport : IPeerTransport
         if (_disposed) return;
         await StopAsync().ConfigureAwait(false);
         _disposed = true;
-        _certificate.Dispose();
+        if (_ownsCertificate) _certificate.Dispose();
     }
 
     private void Track(Task task)
@@ -203,6 +216,7 @@ public sealed partial class PeerTransport : IPeerTransport
     private async Task HandleAcceptedAsync(TcpClient tcp, bool bulk, CancellationToken ct)
     {
         Connection? connection = null;
+        BulkChannel? ownedBulk = null;
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -214,7 +228,8 @@ public sealed partial class PeerTransport : IPeerTransport
             {
                 if (!_connections.TryGetValue(hello.Id!, out var candidate) ||
                     !WireProtocol.SameFingerprint(candidate.Fingerprint, authenticated.Fingerprint) ||
-                    !SameSession(candidate.Session, hello.Session) || candidate.Token.IsCancellationRequested)
+                    !SameSession(candidate.Session, hello.Session) || candidate.Token.IsCancellationRequested ||
+                    !LocalClipboardAvailable || !ClipboardAvailable(candidate.State))
                     throw new AuthenticationException("Bulk channel has no matching authenticated control session.");
                 var channel = new BulkChannel(tcp, stream);
                 if (!candidate.TryAttachBulk(channel))
@@ -222,8 +237,9 @@ public sealed partial class PeerTransport : IPeerTransport
                 // This handler only owns the control session after successful attachment.
                 // Rejected stale/duplicate attempts must not terminate an existing connection.
                 connection = candidate;
+                ownedBulk = channel;
                 await WireProtocol.WriteAsync(stream, new() { Type = "ready", Session = connection.Session }, timeout.Token).ConfigureAwait(false);
-                connection.BulkReady.TrySetResult(channel);
+                connection.SignalBulkReady(channel);
                 await ReceiveBulkLoopAsync(connection, channel, connection.Token).ConfigureAwait(false);
                 return;
             }
@@ -234,11 +250,12 @@ public sealed partial class PeerTransport : IPeerTransport
                 if (_connections.ContainsKey(hello.Id!)) throw new IOException("This device is already connected.");
                 slot = AssignSlot(hello.Id!, hello.Slot);
                 connection = new Connection(new(hello.Id!, hello.Name!, slot, hello.Desktop!), authenticated.Fingerprint,
-                    Convert.ToHexString(RandomNumberGenerator.GetBytes(32)), tcp, stream, ct) { SharingEnabled = hello.ClipboardEnabled };
+                    Convert.ToHexString(RandomNumberGenerator.GetBytes(32)), tcp, stream, ct) { SharingEnabled = hello.ClipboardEnabled, State = hello.State! };
                 if (!_connections.TryAdd(hello.Id!, connection)) throw new IOException("Duplicate device connection.");
             }
             await WireProtocol.WriteAsync(stream, new() { Type = "ready", Slot = slot, Session = connection.Session }, timeout.Token).ConfigureAwait(false);
             SafeInvoke(PeerConnected, connection.Info);
+            SafeInvoke(PeerStateChanged, connection.Info.Id, connection.State);
             Status($"接続しました: {connection.Info.Name}（PC {slot}）");
             await RunConnectionAsync(connection).ConfigureAwait(false);
         }
@@ -249,7 +266,7 @@ public sealed partial class PeerTransport : IPeerTransport
         finally
         {
             if (!bulk && connection is not null) RemoveConnection(connection);
-            if (bulk && connection is not null) connection.Abort();
+            if (bulk && connection is not null && ownedBulk is not null) connection.DetachBulk(ownedBulk);
             tcp.Dispose();
         }
     }
@@ -288,11 +305,13 @@ public sealed partial class PeerTransport : IPeerTransport
                 if (ready.Type != "ready" || ready.Slot is < 2 or > 4 || ready.Session?.Length != 64)
                     throw new InvalidDataException("Controller rejected the connection or assigned an invalid slot.");
                 var info = new DeviceInfo(authenticated.Hello.Id!, authenticated.Hello.Name!, 1, authenticated.Hello.Desktop!);
-                connection = new Connection(info, authenticated.Fingerprint, ready.Session, tcp, authenticated.Stream, ct) { SharingEnabled = authenticated.Hello.ClipboardEnabled };
+                connection = new Connection(info, authenticated.Fingerprint, ready.Session, tcp, authenticated.Stream, ct) { SharingEnabled = authenticated.Hello.ClipboardEnabled, State = authenticated.Hello.State! };
                 _connections[info.Id] = connection;
                 _settings.ClientSlot = ready.Slot;
+                _saveSettings?.Invoke(_settings);
                 failures = 0;
                 SafeInvoke(PeerConnected, info);
+                SafeInvoke(PeerStateChanged, info.Id, connection.State);
                 Status($"{info.Name} にPC {ready.Slot} として接続しました。");
                 Track(OpenBulkClientAsync(connection, ct));
                 await RunConnectionAsync(connection).ConfigureAwait(false);
@@ -322,9 +341,14 @@ public sealed partial class PeerTransport : IPeerTransport
 
     private async Task OpenBulkClientAsync(Connection connection, CancellationToken ct)
     {
-        using var tcp = new TcpClient { NoDelay = true };
-        try
+        while (!ct.IsCancellationRequested && !connection.Token.IsCancellationRequested)
         {
+          using var tcp = new TcpClient { NoDelay = true };
+          BulkChannel? owned = null;
+          try
+          {
+            while (!LocalClipboardAvailable || !ClipboardAvailable(connection.State))
+                await Task.Delay(200, connection.Token).ConfigureAwait(false);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(connection.Token, ct);
             timeout.CancelAfter(TimeSpan.FromSeconds(15));
             await tcp.ConnectAsync(_settings.ControllerHost, _settings.BulkPort, timeout.Token).ConfigureAwait(false);
@@ -335,20 +359,26 @@ public sealed partial class PeerTransport : IPeerTransport
             if (ready.Type != "ready" || !SameSession(connection.Session, ready.Session))
                 throw new AuthenticationException("Bulk channel session mismatch.");
             var channel = new BulkChannel(tcp, authenticated.Stream);
-            connection.Bulk = channel;
-            connection.BulkReady.TrySetResult(channel);
+            if (!LocalClipboardAvailable || !ClipboardAvailable(connection.State)) continue;
+            if (!connection.TryAttachBulk(channel)) throw new IOException("Bulk connection already attached.");
+            owned = channel;
+            connection.SignalBulkReady(channel);
             await ReceiveBulkLoopAsync(connection, channel, connection.Token).ConfigureAwait(false);
-        }
-        catch (AuthenticationException e)
-        {
+          }
+          catch (AuthenticationException e)
+          {
             _authenticationFailed = true;
             if (!ct.IsCancellationRequested) Status($"転送接続の認証を中止しました: {e.GetBaseException().Message}");
-        }
-        catch (Exception e) when (e is IOException or SocketException or OperationCanceledException or InvalidDataException or TimeoutException)
-        {
+            connection.Abort();
+          }
+          catch (Exception e) when (e is IOException or SocketException or OperationCanceledException or InvalidDataException or TimeoutException or ObjectDisposedException)
+          {
             if (!ct.IsCancellationRequested && !connection.Token.IsCancellationRequested) Status($"転送接続を終了しました: {e.GetBaseException().Message}");
+          }
+          finally { if (owned is not null) connection.DetachBulk(owned); }
+          try { await Task.Delay(250, connection.Token).ConfigureAwait(false); }
+          catch (OperationCanceledException) { break; }
         }
-        finally { connection.Abort(); }
     }
 
     private sealed record AuthenticatedPeer(SslStream Stream, WireMessage Hello, string Fingerprint);
@@ -387,10 +417,11 @@ public sealed partial class PeerTransport : IPeerTransport
         {
             Type = "hello", Id = _settings.DeviceId, Name = _settings.DeviceName, Channel = channel,
             Slot = _settings.Role == DeviceRole.Controller ? 1 : _settings.ClientSlot,
-            Session = session, Desktop = _desktop, ClipboardEnabled = _settings.ClipboardEnabled
+            Session = session, Desktop = _desktop, ClipboardEnabled = _settings.ClipboardEnabled, State = _receiverState
         }, ct).ConfigureAwait(false);
         var hello = await WireProtocol.ReadAsync(stream, ct).ConfigureAwait(false);
         WireProtocol.ValidateIdentity(hello);
+        if (hello.State is null) throw new InvalidDataException("Protocol v2 receiver state is required. Update both computers.");
         if (hello.Channel != channel || hello.Id == _settings.DeviceId ||
             (server && hello.Slot is < 2 or > 4) || (!server && hello.Slot != 1))
             throw new AuthenticationException("Invalid peer role or connection channel.");
@@ -477,7 +508,10 @@ public sealed partial class PeerTransport : IPeerTransport
     private static async Task WriteControlLoopAsync(Connection connection)
     {
         await foreach (var message in connection.Output.Reader.ReadAllAsync(connection.Token).ConfigureAwait(false))
+        {
+            if ((message.Type is "input" or "sas") && (!connection.State.Ready || message.Epoch != connection.State.Epoch)) continue;
             await WireProtocol.WriteAsync(connection.Stream, message, connection.Token).ConfigureAwait(false);
+        }
     }
 
     private async Task ReadControlLoopAsync(Connection connection)
@@ -489,16 +523,42 @@ public sealed partial class PeerTransport : IPeerTransport
             switch (message.Type)
             {
                 case "ping": break;
+                case "state":
+                    if (message.State is null) throw new InvalidDataException("Missing receiver state.");
+                    WireProtocol.ValidateState(message.State);
+                    if (message.State.Epoch < connection.State.Epoch ||
+                        message.State.Epoch == connection.State.Epoch &&
+                        !StatesEquivalent(connection.State with { Message = message.State.Message }, message.State))
+                        throw new InvalidDataException("Receiver state changed without a new epoch.");
+                    bool epochChanged = connection.State.Epoch != message.State.Epoch;
+                    connection.State = message.State;
+                    connection.Info = connection.Info with { Desktop = message.State.Desktop };
+                    if (epochChanged || !ClipboardAvailable(message.State)) connection.CloseBulk();
+                    if (epochChanged) await InvalidatePeerClipboardAsync(connection, connection.Token).ConfigureAwait(false);
+                    SafeInvoke(PeerStateChanged, connection.Info.Id, message.State);
+                    break;
+                case "sas":
+                    if (_settings.Role != DeviceRole.Client || message.Id is null || !Guid.TryParseExact(message.Id, "N", out _))
+                        throw new InvalidDataException("Secure attention is only accepted from the authenticated controller.");
+                    Track(HandleSecureAttentionAsync(connection, message));
+                    break;
+                case "sas-result":
+                    if (_settings.Role != DeviceRole.Controller || message.Id is null || message.Result is null)
+                        throw new InvalidDataException("Invalid secure attention result.");
+                    if (_commands.TryGetValue(connection.Info.Id + ":" + message.Id, out var result)) result.TrySetResult(message.Result);
+                    break;
                 case "input":
                     if (_settings.Role != DeviceRole.Client || message.Input is null)
                         throw new InvalidDataException("Input can only originate from the controller.");
                     ValidateInput(message.Input);
-                    SafeInvoke(InputReceived, connection.Info.Id, message.Input);
+                    var localState = Volatile.Read(ref _receiverState)!;
+                    if (localState.Ready && message.Epoch == localState.Epoch && message.Input.ReceiverEpoch == localState.Epoch)
+                        SafeInvoke(InputReceived, connection.Info.Id, message.Input);
                     break;
                 case "offer":
                     if (_settings.Role != DeviceRole.Controller || message.Offer is null || message.Offer.OriginId != connection.Info.Id)
                         throw new InvalidDataException("Invalid clipboard proposal.");
-                    if (!_settings.ClipboardEnabled)
+                    if (!_settings.ClipboardEnabled || !LocalClipboardAvailable || !ClipboardAvailable(connection.State) || message.Offer.OriginEpoch != connection.State.Epoch)
                     {
                         connection.Enqueue(new() { Type = "offer-rejected", Id = message.Offer.TransferId, Error = "操作元PCのクリップボード・ファイル共有は無効です。" });
                         break;
@@ -509,6 +569,15 @@ public sealed partial class PeerTransport : IPeerTransport
                     if (_settings.Role != DeviceRole.Client || message.Id is null) throw new InvalidDataException("Invalid offer rejection.");
                     if (_proposals.TryGetValue(message.Id, out var rejected)) rejected.TrySetException(new IOException(message.Error ?? "転送が拒否されました。"));
                     ClearPendingTransfer(message.Id);
+                    break;
+                case "cancel":
+                    if (_settings.Role != DeviceRole.Client || message.Id is null) throw new InvalidDataException("Invalid clipboard cancellation.");
+                    await _clipboardOrder.WaitAsync(connection.Token).ConfigureAwait(false);
+                    try
+                    {
+                        if (_activeOffer?.TransferId == message.Id) { _activeOffer = null; connection.CloseBulk(); }
+                    }
+                    finally { _clipboardOrder.Release(); }
                     break;
                 case "grant":
                     if (_settings.Role != DeviceRole.Client || message.Offer is null)
@@ -600,7 +669,8 @@ public sealed partial class PeerTransport : IPeerTransport
         private int _aborted;
         internal Connection(DeviceInfo info, string fingerprint, string session, TcpClient tcp, SslStream stream, CancellationToken ct)
         { Info = info; Fingerprint = fingerprint; Session = session; Tcp = tcp; Stream = stream; _abort = CancellationTokenSource.CreateLinkedTokenSource(ct); }
-        internal DeviceInfo Info { get; }
+        internal DeviceInfo Info { get; set; }
+        internal ReceiverState State = ReceiverState.Unavailable();
         internal string Fingerprint { get; }
         internal string Session { get; }
         internal TcpClient Tcp { get; }
@@ -608,10 +678,37 @@ public sealed partial class PeerTransport : IPeerTransport
         internal CancellationToken Token => _abort.Token;
         internal long LastReceived = Stopwatch.GetTimestamp();
         internal BulkChannel? Bulk;
+        private readonly object _bulkLock = new();
         internal bool SharingEnabled { get; init; }
-        internal bool TryAttachBulk(BulkChannel channel) =>
-            !Token.IsCancellationRequested && Interlocked.CompareExchange(ref Bulk, channel, null) is null;
-        internal TaskCompletionSource<BulkChannel> BulkReady { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal bool TryAttachBulk(BulkChannel channel)
+        {
+            lock (_bulkLock)
+            {
+                if (Token.IsCancellationRequested || Bulk is not null) return false;
+                Bulk = channel;
+                return true;
+            }
+        }
+        internal void SignalBulkReady(BulkChannel channel)
+        {
+            lock (_bulkLock) if (ReferenceEquals(Bulk, channel)) BulkReady.TrySetResult(channel);
+        }
+        internal TaskCompletionSource<BulkChannel> BulkReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal void DetachBulk(BulkChannel channel)
+        {
+            lock (_bulkLock)
+                if (ReferenceEquals(Bulk, channel))
+                {
+                    Bulk = null;
+                    BulkReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                }
+            channel.Tcp.Dispose();
+        }
+        internal void CloseBulk()
+        {
+            var channel = Volatile.Read(ref Bulk);
+            if (channel is not null) DetachBulk(channel);
+        }
         internal Channel<WireMessage> Output { get; } = System.Threading.Channels.Channel.CreateBounded<WireMessage>(new BoundedChannelOptions(2048)
         { SingleReader = true, SingleWriter = false, FullMode = BoundedChannelFullMode.Wait });
         internal void Enqueue(WireMessage message)

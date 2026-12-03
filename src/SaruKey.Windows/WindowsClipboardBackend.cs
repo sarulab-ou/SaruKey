@@ -72,6 +72,7 @@ public sealed class WindowsClipboardBackend : IClipboardBackend
     {
         _readRetry?.Stop();
         var sequence = NativeMethods.GetClipboardSequenceNumber();
+        if (SharingAllowed?.Invoke() == false) { _lastReadSequence = sequence; return; }
         if (sequence == _ownSequence || sequence == _lastReadSequence || _disposed) return;
         try
         {
@@ -120,7 +121,7 @@ public sealed class WindowsClipboardBackend : IClipboardBackend
             if (NativeMethods.GetClipboardSequenceNumber() != sequence) { _readRetry?.Start(); return; }
             _lastReadSequence = sequence;
             Interlocked.Increment(ref _writeRequest);
-            if (content != null) { try { Changed?.Invoke(content); } catch (Exception ex) { Report(ex.Message); } }
+            if (content != null && SharingAllowed?.Invoke() != false) { try { Changed?.Invoke(content); } catch (Exception ex) { Report(ex.Message); } }
         }
         catch (Exception ex) when (ex is ExternalException or IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -129,7 +130,12 @@ public sealed class WindowsClipboardBackend : IClipboardBackend
         }
     }
 
-    public async Task SetAsync(ClipboardContent content, CancellationToken cancellationToken = default)
+    public Func<bool>? SharingAllowed { get; set; }
+
+    public Task SetAsync(ClipboardContent content, CancellationToken cancellationToken = default) => SetAsync(content, cancellationToken, null);
+
+    /// <summary>The operation predicate is checked on the STA immediately before committing, including retries.</summary>
+    public async Task SetAsync(ClipboardContent content, CancellationToken cancellationToken, Func<bool>? operationAllowed)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_window == null) throw new InvalidOperationException("クリップボード監視を開始してください。");
@@ -138,6 +144,7 @@ public sealed class WindowsClipboardBackend : IClipboardBackend
         var originalSequence = NativeMethods.GetClipboardSequenceNumber();
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopping.Token);
         var token = linked.Token;
+        var permission = new ClipboardWriteGuard(() => !token.IsCancellationRequested && SharingAllowed?.Invoke() != false && operationAllowed?.Invoke() != false);
         for (var attempt = 0; attempt < 8; attempt++)
         {
             token.ThrowIfCancellationRequested();
@@ -147,6 +154,7 @@ public sealed class WindowsClipboardBackend : IClipboardBackend
                 _window.BeginInvoke(() =>
                 {
                     if (token.IsCancellationRequested) { completion.TrySetCanceled(token); return; }
+                    if (!permission.Allowed) { completion.TrySetResult(true); return; }
                     if (request != Interlocked.Read(ref _writeRequest)) { completion.TrySetResult(true); return; }
                     var currentSequence = NativeMethods.GetClipboardSequenceNumber();
                     if (currentSequence != originalSequence && currentSequence != _ownSequence)
@@ -157,9 +165,11 @@ public sealed class WindowsClipboardBackend : IClipboardBackend
                     try
                     {
                         _writing = true;
-                        WriteClipboard(content);
-                        _ownSequence = NativeMethods.GetClipboardSequenceNumber();
-                        _lastReadSequence = _ownSequence;
+                        if (WriteClipboard(content, permission))
+                        {
+                            _ownSequence = NativeMethods.GetClipboardSequenceNumber();
+                            _lastReadSequence = _ownSequence;
+                        }
                         completion.TrySetResult(true);
                     }
                     catch (ExternalException) { completion.TrySetResult(false); }
@@ -191,15 +201,14 @@ public sealed class WindowsClipboardBackend : IClipboardBackend
         }
     }
 
-    private static void WriteClipboard(ClipboardContent content)
+    private static bool WriteClipboard(ClipboardContent content, ClipboardWriteGuard permission)
     {
         var data = new DataObject();
         switch (content.Kind)
         {
             case ClipboardKind.Text:
                 data.SetData(DataFormats.UnicodeText, true, content.Text!);
-                Clipboard.SetDataObject(data, true, 0, 0);
-                break;
+                return permission.TryCommit(() => Clipboard.SetDataObject(data, true, 0, 0));
             case ClipboardKind.Png:
                 var png = content.Png!;
                 if (png.Length < 24 || !png.AsSpan(0, 8).SequenceEqual(new byte[] {137,80,78,71,13,10,26,10}))
@@ -214,17 +223,15 @@ public sealed class WindowsClipboardBackend : IClipboardBackend
                 {
                     data.SetData("PNG", false, raw);
                     data.SetData(DataFormats.Bitmap, true, bitmap);
-                    Clipboard.SetDataObject(data, true, 0, 0);
+                    return permission.TryCommit(() => Clipboard.SetDataObject(data, true, 0, 0));
                 }
-                break;
             case ClipboardKind.File:
                 data.SetFileDropList(new StringCollection { Path.GetFullPath(content.FilePath!) });
                 using (var effect = new MemoryStream(BitConverter.GetBytes(1)))
                 {
                     data.SetData("Preferred DropEffect", false, effect); // Always copy, never move/delete source.
-                    Clipboard.SetDataObject(data, true, 0, 0);
+                    return permission.TryCommit(() => Clipboard.SetDataObject(data, true, 0, 0));
                 }
-                break;
             default: throw new ArgumentOutOfRangeException(nameof(content));
         }
     }
@@ -249,5 +256,16 @@ public sealed class WindowsClipboardBackend : IClipboardBackend
             if (message.Msg == 0x31d) owner.ClipboardChanged();
             base.WndProc(ref message);
         }
+    }
+}
+
+/// <summary>Evaluates current permission at commit time, after decoding or a busy-clipboard retry.</summary>
+internal sealed class ClipboardWriteGuard(Func<bool> permitted)
+{
+    public bool Allowed => permitted();
+    public bool TryCommit(Action write)
+    {
+        if (!Allowed) return false;
+        write(); return true;
     }
 }

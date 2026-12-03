@@ -7,6 +7,6 @@ $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
 Push-Location -LiteralPath $repositoryRoot
 try {
-    & dotnet build src/SaruKey.App/SaruKey.App.csproj -c $Configuration --nologo
+    & dotnet build SaruKey.slnx -c $Configuration --nologo
     if ($LASTEXITCODE -ne 0) { throw 'SaruKey build failed.' }
 } finally { Pop-Location }

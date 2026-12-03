@@ -3,10 +3,11 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
-    <Version>0.1.1</Version>
+    <Version>0.2.0</Version>
     <Authors>saru2017</Authors>
     <Company>SaruLab</Company>
     <Product>SaruKey</Product>
     <Deterministic>true</Deterministic>
+    <StartupHookSupport>false</StartupHookSupport>
   </PropertyGroup>
 </Project>

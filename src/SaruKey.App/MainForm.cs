@@ -5,12 +5,13 @@ using Microsoft.Win32;
 using SaruKey.Core;
 using SaruKey.Core.Networking;
 using SaruKey.Core.Updates;
+using SaruKey.Core.Services;
 using SaruKey.Windows;
 using SaruKey.Windows.Updates;
 
 namespace SaruKey.App;
 
-internal sealed class MainForm : Form
+internal sealed partial class MainForm : Form
 {
     private readonly SettingsStore store = new();
     private readonly AppSettings settings;
@@ -31,6 +32,8 @@ internal sealed class MainForm : Form
     private readonly FlowLayoutPanel computers = new() { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
     private readonly TextBox log = new() { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, BorderStyle = BorderStyle.FixedSingle };
     private readonly ToolStripMenuItem updateMenu = new("更新を確認…");
+    private readonly ToolStripMenuItem secureAttentionMenu = new("接続先へ Ctrl + Alt + Delete を送信");
+    private readonly ToolStripMenuItem exitMenu = new("終了"), trayExitMenu = new("終了");
     private readonly object routeGate = new();
     private readonly object receiveGate = new();
     private WindowsInputBackend? input;
@@ -43,6 +46,9 @@ internal sealed class MainForm : Form
     private readonly HashSet<string> connectedPeers = [];
     private Task? sender;
     private volatile bool paused;
+    private long controllerClipboardGeneration;
+    private long controllerStateEpoch = DateTime.UtcNow.Ticks;
+    private Task controllerStatePublication = Task.CompletedTask;
     private bool exiting, busy, updaterBusy, clientConnected;
     private CancellationTokenSource? updateCancellation;
     private readonly bool startMinimized;
@@ -50,16 +56,20 @@ internal sealed class MainForm : Form
     private readonly ToolTip computerNames = new();
     private string Version => Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "0.1.0";
 
-    public MainForm(bool minimized)
+    public MainForm(bool minimized, bool receiverStartup = false)
     {
         settings = store.Load(); startMinimized = minimized;
         Text = $"SaruKey {Version}"; Size = new(840, 760); MinimumSize = new(760, 660);
         StartPosition = FormStartPosition.CenterScreen; Font = new Font("Yu Gothic UI", 10);
         var menu = new MenuStrip();
         var fileMenu = new ToolStripMenuItem("ファイル");
-        fileMenu.DropDownItems.Add("終了", null, async (_, _) => await ExitAsync());
+        fileMenu.DropDownItems.Add(exitMenu);
+        exitMenu.Click += async (_, _) => await ExitAsync();
         var optionsMenu = new ToolStripMenuItem("設定");
         optionsMenu.DropDownItems.Add("登録端末を管理…", null, (_, _) => ManageTrust());
+        optionsMenu.DropDownItems.Add("接続先サービスを設定・端末登録…", null, async (_, _) => await ConfigureReceiverAsync());
+        optionsMenu.DropDownItems.Add(secureAttentionMenu);
+        secureAttentionMenu.Click += async (_, _) => await SendSecureAttentionAsync();
         optionsMenu.DropDownItems.Add("保存フォルダーを開く", null, (_, _) => Process.Start(new ProcessStartInfo(store.DirectoryPath) { UseShellExecute = true }));
         var help = new ToolStripMenuItem("ヘルプ");
         help.DropDownItems.Add("使い方", null, (_, _) => ShowHelp());
@@ -91,7 +101,7 @@ internal sealed class MainForm : Form
         deviceName.Text = settings.DeviceName; role.SelectedIndex = (int)settings.Role; slot.SelectedIndex = settings.ClientSlot - 2;
         host.Text = settings.ControllerHost; layout.SelectedIndex = (int)settings.Layout; clipboardEnabled.Checked = settings.ClipboardEnabled; autoStart.Checked = settings.AutoStart;
         role.SelectedIndexChanged += (_, _) => UpdateControls();
-        start.Click += async (_, _) => { if (session == null) await StartAsync(); else await StopAsync(); };
+        start.Click += async (_, _) => { if (receiverSession != null) await SetReceiverPausedAsync(true); else if (session == null) await StartAsync(); else await StopAsync(); };
         pause.Click += (_, _) => TogglePause();
         sendFile.Click += async (_, _) => await SendFileAsync();
         discover.Click += async (_, _) => await DiscoverAsync();
@@ -101,11 +111,17 @@ internal sealed class MainForm : Form
         trayMenu.Items.Add("操作元に戻る（Ctrl+Alt+1）", null, (_, _) => SwitchTo(1));
         trayMenu.Items.Add("共有を一時停止／再開", null, (_, _) => TogglePause());
         trayMenu.Items.Add("更新を確認…", null, async (_, _) => { ShowSettings(); await CheckUpdateAsync(); });
-        trayMenu.Items.Add("終了", null, async (_, _) => await ExitAsync());
+        trayMenu.Items.Add("接続先へ Ctrl + Alt + Delete", null, async (_, _) => await SendSecureAttentionAsync());
+        trayMenu.Items.Add(trayExitMenu);
+        trayExitMenu.Click += async (_, _) => await ExitAsync();
         tray = new NotifyIcon { Icon = SystemIcons.Application, Text = "SaruKey — 停止中", ContextMenuStrip = trayMenu, Visible = true };
         tray.DoubleClick += (_, _) => ShowSettings();
         FormClosing += (_, e) => { if (!exiting) { e.Cancel = true; Hide(); tray.ShowBalloonTip(2000, "SaruKey", "通知領域に常駐しています。終了はトレイメニューから選択できます。", ToolTipIcon.Info); } };
-        Shown += async (_, _) => { if (startMinimized) { Hide(); await StartAsync(); } };
+        Shown += async (_, _) =>
+        {
+            await TryAttachConfiguredReceiverAsync();
+            if (startMinimized) { Hide(); if (!receiverStartup && receiverSession == null && settings.Role == DeviceRole.Controller) await StartAsync(); }
+        };
         UpdateControls(); RefreshComputers();
     }
     private static void AddRow(TableLayoutPanel panel, int row, string text, Control control)
@@ -127,14 +143,17 @@ internal sealed class MainForm : Form
     });
     private void UpdateControls()
     {
-        bool stopped = session == null && !busy;
+        exitMenu.Text = trayExitMenu.Text = receiverSession != null ? "設定アプリを終了（受信は継続）" : "終了";
+        bool stopped = session == null && receiverSession == null && !busy;
         foreach (var control in new Control[] { deviceName, role, slot, host, layout, clipboardEnabled, autoStart }) control.Enabled = stopped;
         host.Enabled = slot.Enabled = stopped && role.SelectedIndex == 1;
         layout.Enabled = stopped && role.SelectedIndex == 0;
         discover.Enabled = stopped && role.SelectedIndex == 1;
-        start.Enabled = !busy; start.Text = session == null ? "接続を開始" : "接続を停止";
-        pause.Enabled = session != null && !busy; sendFile.Enabled = session != null && !busy && !paused && settings.ClipboardEnabled;
-        pause.Text = paused ? "共有を再開" : "一時停止";
+        start.Enabled = !busy; start.Text = receiverSession != null ? "受信を停止" : session == null ? "接続を開始" : "接続を停止";
+        pause.Enabled = (session != null || receiverSession != null) && !busy;
+        sendFile.Enabled = !busy && (receiverSession != null ? ReceiverClipboardAllowed() : session != null && !paused && settings.ClipboardEnabled);
+        pause.Text = (receiverSession != null ? receiverStatus?.Paused == true : paused) ? "共有を再開" : "一時停止";
+        secureAttentionMenu.Enabled = session != null && settings.Role == DeviceRole.Controller && !paused;
     }
     private void SaveUiSettings()
     {
@@ -154,8 +173,15 @@ internal sealed class MainForm : Form
         try
         {
             SaveUiSettings();
+            if (settings.Role == DeviceRole.Client)
+            {
+                await ConfigureReceiverAsync();
+                await AttachReceiverAsync();
+                return;
+            }
             session = new(); paused = false;
-            input = new WindowsInputBackend(); clipboard = new WindowsClipboardBackend();
+            Interlocked.Increment(ref controllerClipboardGeneration);
+            input = new WindowsInputBackend(); clipboard = new WindowsClipboardBackend { SharingAllowed = ControllerClipboardAllowed };
             input.Diagnostic += Log; clipboard.Diagnostic += Log;
             input.DesktopChanged += desktop => Ui(async () =>
             {
@@ -185,30 +211,57 @@ internal sealed class MainForm : Form
             router.Send += (peer, e) =>
             {
                 if (!connectedPeers.Contains(peer)) return;
-                if (outgoing?.Writer.TryWrite((peer, peerEpochs.GetValueOrDefault(peer), e)) != true)
+                if (!localTransport.PeerStates.TryGetValue(peer, out var target) || !target.Ready) return;
+                if (outgoing?.Writer.TryWrite((peer, peerEpochs.GetValueOrDefault(peer), e with { ReceiverEpoch = target.Epoch })) != true)
                     Ui(async () => { SwitchTo(1); Log("通信が混雑したため共有を停止しました。"); await StopAsync(); });
             };
-            router.LocalInject += e => input?.Inject(e);
+            router.LocalInject += e =>
+            {
+                // ReturnLocal also places the pointer. A desktop transition must not abort the reset path.
+                if (input?.SessionAvailable != true) return;
+                try { input.Inject(e); } catch (Exception ex) { Log("操作元のポインターを復元できません: " + ex.Message); }
+            };
             router.Notice += Log;
             router.ActiveChanged += active => { input?.SetRemoteCapture(active != 1); Ui(RefreshComputers); };
             input.InputCaptured += e => { lock (routeGate) { if (!paused) router?.Handle(e); } };
             input.SwitchRequested += n => { if (!paused || n == 1) SwitchTo(n); };
+            // Capture the selected peer synchronously before a later target-switch hotkey can change it.
+            input.SecureAttentionRequested += () => _ = SendSecureAttentionAsync();
             input.SessionAvailableChanged += available =>
             {
                 if (!available)
                 {
-                    lock (routeGate) { paused = true; router?.ReturnLocal(); }
-                    lock (receiveGate) input?.ReleaseAll();
-                    settings.ClipboardEnabled = false;
+                    SuspendController();
                     Ui(() => { UpdateControls(); Log("ロックまたはセッション変更のため一時停止しました。再開は手動で行ってください。"); });
                 }
             };
             transport.PeerConnected += device =>
             {
                 if (token.IsCancellationRequested) return;
-                lock (routeGate) { connectedPeers.Add(device.Id); peerEpochs[device.Id] = peerEpochs.GetValueOrDefault(device.Id) + 1; router?.SetDevice(device); }
+                lock (routeGate)
+                {
+                    connectedPeers.Add(device.Id); peerEpochs[device.Id] = peerEpochs.GetValueOrDefault(device.Id) + 1;
+                    if (localTransport.PeerStates.TryGetValue(device.Id, out var state) && state.Ready)
+                        router?.SetDevice(device with { Desktop = state.Desktop });
+                }
                 lock (receiveGate) clientConnected = true;
                 Ui(RefreshComputers); Log($"PC {device.Slot}: {device.Name} に接続しました。");
+            };
+            transport.PeerStateChanged += (id, state) =>
+            {
+                if (token.IsCancellationRequested) return;
+                lock (routeGate)
+                {
+                    peerEpochs[id] = peerEpochs.GetValueOrDefault(id) + 1;
+                    var device = localTransport.Peers.FirstOrDefault(p => p.Id == id);
+                    if (device == null || !state.Ready) router?.RemoveDevice(id);
+                    else
+                    {
+                        if (router?.ActiveSlot == device.Slot) router.Handle(new(InputKind.Reset));
+                        router?.SetDevice(device with { Desktop = state.Desktop });
+                    }
+                }
+                Ui(RefreshComputers);
             };
             transport.PeerDisconnected += id =>
             {
@@ -230,6 +283,10 @@ internal sealed class MainForm : Form
             transport.TransferProgressChanged += p => Log($"転送: {p.Name}  {p.Completed:N0} / {p.Total:N0} バイト");
             transport.StatusChanged += Log;
             input.Start(settings.Role == DeviceRole.Controller); clipboard.Start();
+            Task initialState;
+            lock (routeGate) initialState = QueueControllerState();
+            await initialState;
+            token.ThrowIfCancellationRequested();
             await transport.StartAsync(settings, input.Desktop, token);
             fingerprint.Text = "このPCの確認用指紋（相手側の表示と照合）: " + transport.LocalFingerprint;
             tray.Text = "SaruKey — 接続中";
@@ -293,21 +350,90 @@ internal sealed class MainForm : Form
     }
     private void TogglePause()
     {
+        if (receiverSession != null) { _ = SetReceiverPausedAsync(receiverStatus?.Paused != true); return; }
         if (session == null) return;
-        lock (routeGate) { paused = !paused; if (paused) router?.ReturnLocal(); }
-        if (paused) lock (receiveGate) input?.ReleaseAll();
-        settings.ClipboardEnabled = clipboardEnabled.Checked && !paused;
+        if (!paused) SuspendController();
+        else
+        {
+            if (input?.SessionAvailable != true) { Log("操作元の通常デスクトップに戻ってから再開してください。"); return; }
+            lock (routeGate)
+            {
+                paused = false;
+                settings.ClipboardEnabled = clipboardEnabled.Checked;
+                _ = QueueControllerState();
+            }
+        }
         Log(paused ? "共有を一時停止しました。" : "共有を再開しました。"); UpdateControls();
     }
+    private void SuspendController()
+    {
+        lock (routeGate)
+        {
+            paused = true;
+            Interlocked.Increment(ref controllerClipboardGeneration);
+            settings.ClipboardEnabled = false;
+            _ = QueueControllerState();
+            // Discard queued input from before the pause, while tagging ReturnLocal's Reset with the new generation.
+            foreach (var peer in connectedPeers) peerEpochs[peer] = peerEpochs.GetValueOrDefault(peer) + 1;
+            router?.ReturnLocal();
+        }
+        lock (receiveGate) input?.ReleaseAll();
+    }
+
+    // All callers hold routeGate: snapshot order is the same as pause/resume order. Each queued
+    // update belongs to one transport lifetime; an old continuation cannot change a replacement.
+    private Task QueueControllerState()
+    {
+        var target = transport; var lifetime = session; var backend = input;
+        if (target == null || lifetime == null || backend == null) return Task.CompletedTask;
+        var token = lifetime.Token;
+        bool available = backend.SessionAvailable;
+        bool ready = !paused && available;
+        var state = new ReceiverState(++controllerStateEpoch, ready, !available,
+            ready && settings.ClipboardEnabled, false, backend.Desktop,
+            ready ? "操作元の共有を開始しました。" : "操作元の共有を停止しました。");
+        return controllerStatePublication = PublishControllerStateAfterAsync(controllerStatePublication, target, lifetime, state, token);
+    }
+    private async Task PublishControllerStateAfterAsync(Task previous, PeerTransport target,
+        CancellationTokenSource lifetime, ReceiverState state, CancellationToken token)
+    {
+        try
+        {
+            await previous.ConfigureAwait(false);
+            if (token.IsCancellationRequested || !ReferenceEquals(transport, target) || !ReferenceEquals(session, lifetime)) return;
+            // Core invalidates offers and closes bulk sockets before it publishes the state.
+            await target.SetReceiverStateAsync(state, token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            if (!ReferenceEquals(transport, target) || !ReferenceEquals(session, lifetime)) return;
+            // A failed stop announcement must not leave old transfers alive.
+            lifetime.Cancel();
+            try { await target.StopAsync().ConfigureAwait(false); } catch { }
+            Log("共有状態を更新できないため接続を停止しました: " + ex.Message);
+            Ui(async () => { if (ReferenceEquals(transport, target)) await StopAsync(); });
+        }
+    }
+    private bool ControllerClipboardAllowed() => session is { IsCancellationRequested: false } && !paused &&
+        settings.ClipboardEnabled && input?.SessionAvailable == true;
     private async Task ShareClipboardAsync(ClipboardContent content)
     {
-        try { if (transport != null && session != null) await transport.SendClipboardAsync(content, cancellationToken: session.Token); }
+        if (receiverSession != null) { await PublishReceiverClipboardAsync(content); return; }
+        try { if (ControllerClipboardAllowed() && transport != null && session != null) await transport.SendClipboardAsync(content, cancellationToken: session.Token); }
         catch (OperationCanceledException) { }
         catch (Exception ex) { Log("共有できません: " + ex.Message); }
     }
     private async Task ApplyClipboardAsync(ClipboardContent content)
     {
-        try { if (clipboard != null && session != null) await clipboard.SetAsync(content, session.Token); }
+        var generation = Interlocked.Read(ref controllerClipboardGeneration);
+        var target = clipboard; var currentSession = session;
+        try
+        {
+            if (target != null && currentSession != null && ControllerClipboardAllowed())
+                await target.SetAsync(content, currentSession.Token, () => generation == Interlocked.Read(ref controllerClipboardGeneration) &&
+                    ReferenceEquals(clipboard, target) && ControllerClipboardAllowed());
+        }
         catch (OperationCanceledException) { }
         catch (Exception ex) { Log("クリップボードを更新できません: " + ex.Message); }
     }
@@ -347,7 +473,8 @@ internal sealed class MainForm : Form
     }
     private async Task StopInternalAsync()
     {
-        lock (routeGate) { paused = true; router?.ReturnLocal(); }
+        await DetachReceiverAsync();
+        SuspendController();
         input?.SetRemoteCapture(false);
         lock (receiveGate) { clientConnected = false; input?.ReleaseAll(); }
         session?.Cancel(); outgoing?.Writer.TryComplete();
@@ -361,6 +488,7 @@ internal sealed class MainForm : Form
     }
     private void ManageTrust()
     {
+        if (settings.Role == DeviceRole.Client) { _ = ConfigureReceiverAsync(); return; }
         if (session != null) { MessageBox.Show(this, "登録の解除は接続を停止してから行ってください。", "SaruKey"); return; }
         using var dialog = new Form { Text = "登録端末を管理", Width = 640, Height = 340, StartPosition = FormStartPosition.CenterParent };
         var list = new ListBox { Dock = DockStyle.Fill };
@@ -386,24 +514,23 @@ internal sealed class MainForm : Form
             { Log(result.Message); MessageBox.Show(this, result.Message, "SaruKey — 更新確認"); return; }
             var release = result.Release;
             var notes = release.ReleaseNotes.Length > 1800 ? release.ReleaseNotes[..1800] + "…" : release.ReleaseNotes;
-            if (MessageBox.Show(this, $"新しいバージョン {release.Version} があります。\n現在: {Version}\n\n{notes}\n\nダウンロードして更新しますか？ 更新後にSaruKeyを再起動します。", "SaruKey — 更新", MessageBoxButtons.YesNo, MessageBoxIcon.Information) != DialogResult.Yes) return;
+            if (MessageBox.Show(this, $"新しいバージョン {release.Version} があります。\n現在: {Version}\n\n{notes}\n\nインストーラをダウンロードして更新しますか？ 適用には管理者承認が必要です。", "SaruKey — 更新", MessageBoxButtons.YesNo, MessageBoxIcon.Information) != DialogResult.Yes) return;
             using var progressDialog = new Form { Text = "SaruKey — 更新をダウンロード", Width = 520, Height = 150, StartPosition = FormStartPosition.CenterParent, ControlBox = false };
             var progressLabel = new Label { Dock = DockStyle.Fill, Padding = new(16), Text = "ダウンロードを開始しています…" };
             var cancel = new Button { Dock = DockStyle.Bottom, Height = 36, Text = "キャンセル" }; cancel.Click += (_, _) => cancellation.Cancel();
             progressDialog.Controls.Add(progressLabel); progressDialog.Controls.Add(cancel); progressDialog.Show(this);
-            string staged;
+            InstallerDownload downloaded;
             try
             {
-                staged = await service.DownloadAndStageAsync(release, new Progress<UpdateDownloadProgress>(p =>
+                downloaded = await service.DownloadInstallerAsync(release, new Progress<UpdateDownloadProgress>(p =>
                 { if (!progressLabel.IsDisposed) progressLabel.Text = $"{p.Phase}\n{p.BytesReceived:N0} / {p.TotalBytes:N0} バイト"; }), cancellation.Token);
             }
             finally { progressDialog.Close(); }
             cancellation.Token.ThrowIfCancellationRequested();
             if (exiting) return;
+            // Keep the receiver alive until Windows has completed the elevation prompt.
+            UpdateInstaller.Launch(downloaded);
             busy = true; UpdateControls();
-            await StopInternalAsync();
-            string exe = Environment.ProcessPath ?? throw new InvalidOperationException("実行ファイルの場所が不明です。");
-            UpdateInstaller.Launch(staged, AppContext.BaseDirectory, exe);
             await ExitAsync();
         }
         catch (OperationCanceledException) { Log("更新をキャンセルしました。"); }
@@ -417,7 +544,8 @@ internal sealed class MainForm : Form
         "Ctrl + Alt + 1：操作元へ戻る\nCtrl + Alt + 2 / 3 / 4：各PCへ切替\n画面端からも切り替えられます。\n\n" +
         "文字・画像・単一ファイル（100MBまで）をコピーして別PCで貼り付けできます。ファイルは転送完了を待って貼り付けてください。\n\n" +
         "Windowsファイアウォールではプライベートネットワークのみ許可してください。接続できない場合はTCP 47121・47122、検索はUDP 47123を確認します。\n\n" +
-        "管理者アプリ、UAC、ログオン画面には対応していません。ロック後は共有を手動で再開してください。\n\n" +
+        "接続先はサービスでログイン・ロック・UAC画面の入力を受け付けます。操作元をロックした場合は手動で共有を再開してください。\n" +
+        "Ctrl + Alt + End：接続先へCtrl + Alt + Deleteを送信（Windowsの許可設定が必要）。\n\n" +
         "更新は「ヘルプ → 更新を確認」から行えます。閉じるボタンは通知領域へ格納し、終了はメニューから行います。",
         "SaruKey — 使い方");
     private void ShowSettings() { Show(); WindowState = FormWindowState.Normal; Activate(); }

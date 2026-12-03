@@ -10,6 +10,7 @@ namespace SaruKey.Core.Updates;
 public enum UpdateCheckStatus { UpToDate, UpdateAvailable, NoPublishedRelease, UnsupportedRelease, Failed }
 public sealed record UpdateRelease(string Version, string ReleaseNotes, string HtmlUrl, string AssetName, Uri DownloadUrl, Uri ChecksumsUrl);
 public sealed record UpdateCheckResult(UpdateCheckStatus Status, UpdateRelease? Release, string Message);
+public sealed record InstallerDownload(string Path, string Version, string Sha256);
 public sealed record UpdateDownloadProgress(long BytesReceived, long? TotalBytes, string Phase);
 
 public sealed class GitHubUpdateService : IDisposable
@@ -53,7 +54,7 @@ public sealed class GitHubUpdateService : IDisposable
             if (latest.CompareTo(current) <= 0)
                 return new(UpdateCheckStatus.UpToDate, null, $"SaruKey {currentVersion} は最新です。");
             var version = latest.ToString();
-            var assetName = $"SaruKey-{version}-win-x64.zip";
+            var assetName = $"SaruKey_{version}_x64-setup.exe";
             Uri? download = null, checksums = null;
             foreach (var asset in root.GetProperty("assets").EnumerateArray())
             {
@@ -64,7 +65,7 @@ public sealed class GitHubUpdateService : IDisposable
                 if (name == assetName) download = uri; else checksums = uri;
             }
             if (download is null || checksums is null)
-                return new(UpdateCheckStatus.UnsupportedRelease, null, $"バージョン {version} には Windows x64 用の更新ファイルまたは SHA256SUMS がありません。");
+                return new(UpdateCheckStatus.UnsupportedRelease, null, $"バージョン {version} には Windows x64 用のインストーラまたは SHA256SUMS がありません。");
             var html = root.TryGetProperty("html_url", out var htmlProperty) ? htmlProperty.GetString() : null;
             if (!Uri.TryCreate(html, UriKind.Absolute, out var htmlUri) || htmlUri.Scheme != "https" || htmlUri.Host != "github.com" ||
                 !htmlUri.AbsolutePath.StartsWith($"/{Repository}/releases/", StringComparison.Ordinal))
@@ -79,63 +80,56 @@ public sealed class GitHubUpdateService : IDisposable
         }
     }
 
-    public async Task<string> DownloadAndStageAsync(UpdateRelease release, IProgress<UpdateDownloadProgress>? progress = null, CancellationToken cancellationToken = default)
+    public async Task<InstallerDownload> DownloadInstallerAsync(UpdateRelease release, IProgress<UpdateDownloadProgress>? progress = null, CancellationToken cancellationToken = default)
     {
         if (!SemanticVersion.TryParse(release.Version, out var version) || version!.PreRelease is not null ||
-            release.AssetName != $"SaruKey-{version}-win-x64.zip") throw new InvalidDataException("更新バージョンまたはファイル名が不正です。");
+            release.AssetName != $"SaruKey_{version}_x64-setup.exe" ) throw new InvalidDataException("更新バージョンまたはインストーラ名が不正です。" );
         ValidateReleaseAssetUri(release.DownloadUrl);
         ValidateReleaseAssetUri(release.ChecksumsUrl);
         if (Uri.UnescapeDataString(release.DownloadUrl.Segments[^1]) != release.AssetName ||
             Uri.UnescapeDataString(release.ChecksumsUrl.Segments[^1]) != "SHA256SUMS" ||
             new Uri(release.DownloadUrl, ".") != new Uri(release.ChecksumsUrl, "."))
-            throw new InvalidDataException("更新ファイルと検証ファイルのリリースが一致しません。");
+            throw new InvalidDataException("インストーラと検証ファイルのリリースが一致しません。" );
         using var checksumsResponse = await SendAsync(release.ChecksumsUrl, false, cancellationToken).ConfigureAwait(false);
         checksumsResponse.EnsureSuccessStatusCode();
-        var checksumsText = Encoding.UTF8.GetString(await ReadLimitedAsync(checksumsResponse, 1024 * 1024, cancellationToken).ConfigureAwait(false));
-        var expectedHash = ParseChecksum(checksumsText, release.AssetName);
+        var checksums = Encoding.UTF8.GetString(await ReadLimitedAsync(checksumsResponse, 1024 * 1024, cancellationToken).ConfigureAwait(false));
+        var expectedHash = ParseChecksum(checksums, release.AssetName);
         Directory.CreateDirectory(_updatesRoot);
         UpdatePackage.EnsureNoReparsePoints(_updatesRoot);
-        var job = Path.Combine(_updatesRoot, $"{version}-{Guid.NewGuid():N}");
+        var job = Path.Combine(_updatesRoot, $"{version}-{Guid.NewGuid():N}" );
         Directory.CreateDirectory(job);
-        var archivePath = Path.Combine(job, "download.zip");
+        var path = Path.Combine(job, release.AssetName);
         try
         {
             using var response = await SendAsync(release.DownloadUrl, false, cancellationToken).ConfigureAwait(false);
             response.EnsureSuccessStatusCode();
-            if (response.Content.Headers.ContentLength > MaximumPackageBytes) throw new InvalidDataException("更新ファイルが上限を超えています。");
-            await using (var output = new FileStream(archivePath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, true))
+            if (response.Content.Headers.ContentLength > MaximumPackageBytes) throw new InvalidDataException("更新ファイルが上限を超えています。" );
+            await using (var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, true))
             await using (var input = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false))
             using (var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
             {
-                var buffer = new byte[81920];
-                long count = 0;
-                int read;
+                var buffer = new byte[81920]; long count = 0; int read;
                 while ((read = await input.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) != 0)
                 {
                     count += read;
-                    if (count > MaximumPackageBytes) throw new InvalidDataException("更新ファイルが上限を超えています。");
+                    if (count > MaximumPackageBytes) throw new InvalidDataException("更新ファイルが上限を超えています。" );
                     hash.AppendData(buffer, 0, read);
                     await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
-                    progress?.Report(new(count, response.Content.Headers.ContentLength, "ダウンロード中"));
+                    progress?.Report(new(count, response.Content.Headers.ContentLength, "インストーラをダウンロード中" ));
                 }
                 if (!CryptographicOperations.FixedTimeEquals(hash.GetHashAndReset(), Convert.FromHexString(expectedHash)))
-                    throw new InvalidDataException("SHA-256 が一致しません。更新ファイルは使用しません。");
+                    throw new InvalidDataException("SHA-256 が一致しません。更新ファイルは使用しません。" );
             }
-            var stage = Path.Combine(job, "staged");
-            progress?.Report(new(0, null, "更新ファイルを検証中"));
-            await UpdatePackage.ExtractAsync(archivePath, stage, release.Version, cancellationToken).ConfigureAwait(false);
-            File.Delete(archivePath);
-            progress?.Report(new(1, 1, "更新の準備ができました"));
-            return stage;
+            using (var executable = File.OpenRead(path)) InstallerValidation.ValidateExecutable(executable);
+            return new(path, release.Version, expectedHash);
         }
         catch
         {
-            // This is a newly-created, uniquely named updater job, never the installation directory.
-            if (Directory.Exists(job)) { UpdatePackage.EnsureNoReparsePoints(job); Directory.Delete(job, true); }
+            UpdatePackage.EnsureNoReparsePoints(job);
+            if (Directory.Exists(job)) Directory.Delete(job, true);
             throw;
         }
     }
-
     public static string ParseChecksum(string manifest, string assetName)
     {
         string? result = null;
@@ -165,7 +159,7 @@ public sealed class GitHubUpdateService : IDisposable
         {
             if (api ? uri != LatestRelease : !IsAllowedDownloadHost(uri)) throw new InvalidDataException("許可されていない更新先です。");
             using var request = new HttpRequestMessage(HttpMethod.Get, uri);
-            request.Headers.UserAgent.ParseAdd("SaruKey-Updater/0.1.0");
+            request.Headers.UserAgent.ParseAdd("SaruKey-Updater/0.2.0");
             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(api ? "application/vnd.github+json" : "application/octet-stream"));
             if (api) request.Headers.Add("X-GitHub-Api-Version", "2022-11-28");
             var response = await _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);

@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>WinExe</OutputType><TargetFramework>net10.0-windows</TargetFramework><AssemblyName>SaruKey.Setup</AssemblyName><PublishSingleFile>false</PublishSingleFile><PublishTrimmed>false</PublishTrimmed></PropertyGroup>
+  <!-- All five protected apphosts share one published runtime directory. Use the
+       same WindowsDesktop runtime pack so facade assemblies remain identical. -->
+  <ItemGroup><FrameworkReference Include="Microsoft.WindowsDesktop.App.WindowsForms" /></ItemGroup>
+</Project>

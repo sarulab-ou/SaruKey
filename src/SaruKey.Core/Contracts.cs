@@ -1,3 +1,5 @@
+using SaruKey.Core.Services;
+
 namespace SaruKey.Core;
 
 public enum DeviceRole { Controller, Client }
@@ -19,7 +21,7 @@ public sealed record DesktopInfo(ScreenRect[] Screens)
 }
 public sealed record BackendCapabilities(bool Capture, bool Inject, bool Clipboard, bool HotkeyActivation);
 public sealed record InputEvent(InputKind Kind, int Code = 0, double X = 0, double Y = 0,
-    double DeltaX = 0, double DeltaY = 0, int Wheel = 0, bool Horizontal = false);
+    double DeltaX = 0, double DeltaY = 0, int Wheel = 0, bool Horizontal = false, long ReceiverEpoch = 0);
 public sealed record DeviceInfo(string Id, string Name, int Slot, DesktopInfo Desktop);
 public sealed record ClipboardContent(ClipboardKind Kind, string? Text = null, byte[]? Png = null,
     string? FilePath = null, string? FileName = null);
@@ -73,9 +75,14 @@ public interface IPeerTransport : IAsyncDisposable
     event Action<string, ClipboardContent>? ClipboardReceived;
     event Action<TransferProgress>? TransferProgressChanged;
     event Action<string>? StatusChanged;
+    event Action<string, ReceiverState>? PeerStateChanged;
     Func<PairingRequest, Task<bool>>? ConfirmPairingAsync { get; set; }
     string LocalFingerprint { get; }
     IReadOnlyList<DeviceInfo> Peers { get; }
+    IReadOnlyDictionary<string, ReceiverState> PeerStates { get; }
+    Func<long, CancellationToken, Task<RemoteCommandResult>>? SecureAttentionHandler { get; set; }
+    Task SetReceiverStateAsync(ReceiverState state, CancellationToken cancellationToken = default);
+    Task<RemoteCommandResult> RequestSecureAttentionAsync(string peerId, CancellationToken cancellationToken = default);
     Task StartAsync(AppSettings settings, DesktopInfo desktop, CancellationToken cancellationToken = default);
     Task SendInputAsync(string peerId, InputEvent input, CancellationToken cancellationToken = default);
     Task SendClipboardAsync(ClipboardContent content, string? targetPeerId = null, CancellationToken cancellationToken = default);

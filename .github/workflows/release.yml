@@ -41,7 +41,7 @@ jobs:
         run: ./scripts/build.ps1
       - name: Test
         shell: pwsh
-        run: ./scripts/test.ps1 -IncludeInstallerIntegration
+        run: ./scripts/test.ps1
       - name: Package
         shell: pwsh
         env:
@@ -77,4 +77,8 @@ jobs:
         run: |
           notes_file="$GITHUB_WORKSPACE/docs/release-notes/${RELEASE_VERSION}.md"
           test -f "$notes_file"
-          gh release create "v${RELEASE_VERSION}" "SaruKey_${RELEASE_VERSION}_x64-setup.exe" "SaruKey-${RELEASE_VERSION}-win-x64.zip" SHA256SUMS --target "$RELEASE_COMMIT" --title "SaruKey ${RELEASE_VERSION}" --notes-file "$notes_file"
+          if ! grep -Fxq '実機受入: 合格' "$notes_file"; then
+            echo 'Manual Windows acceptance is pending; release publication is blocked.' >&2
+            exit 1
+          fi
+          gh release create "v${RELEASE_VERSION}" "SaruKey_${RELEASE_VERSION}_x64-setup.exe" SHA256SUMS --target "$RELEASE_COMMIT" --title "SaruKey ${RELEASE_VERSION}" --notes-file "$notes_file"

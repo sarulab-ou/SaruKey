@@ -9,6 +9,7 @@ using System.Text.Json;
 using System.Buffers.Binary;
 using SaruKey.Core;
 using SaruKey.Core.Networking;
+using SaruKey.Core.Services;
 
 string root = Path.Combine(Path.GetTempPath(), "SaruKeyNetworkTests-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(root);
@@ -40,8 +41,12 @@ try
     await Until(() => server.Peers.Count == 1 && a.Peers.Count == 1);
     await b.StartAsync(bSettings, desktop);
     await Until(() => server.Peers.Count == 2 && b.Peers.Count == 1);
+    await c.SetReceiverStateAsync(new(1, false, false, false, false, new DesktopInfo([]), "broker starting"));
     await c.StartAsync(cSettings, desktop);
     await Until(() => server.Peers.Count == 3 && c.Peers.Count == 1);
+    Check(!server.PeerStates[cSettings.DeviceId].Ready, "receiver connects before desktop broker is ready using fenced unavailable state");
+    await c.SetReceiverStateAsync(new(2, true, false, true, false, desktop, "normal"));
+    await Until(() => server.PeerStates[cSettings.DeviceId].Ready);
     Check(approvals == 6, "initial pairing requires bilateral approval for all three clients");
     Check(serverSettings.SlotAssignments.Count == 3 && serverSettings.TrustedDevices.Count == 3, "identity and slots are persisted in settings");
 
@@ -68,6 +73,49 @@ try
     await server.SendClipboardAsync(new(ClipboardKind.Png, Png: png));
     await Until(() => clips["a"].Any(p => p.Kind == ClipboardKind.Png) && clips["b"].Any(p => p.Kind == ClipboardKind.Png));
     Check(clips["a"].Last().Png!.SequenceEqual(png), "PNG clipboard bytes are preserved");
+
+    int sasCalls = 0;
+    a.SecureAttentionHandler = (epoch, ct) => { Interlocked.Increment(ref sasCalls); return Task.FromResult(new RemoteCommandResult(epoch == 2, "fixture SAS result")); };
+    await a.SetReceiverStateAsync(new(2, true, true, false, true, desktop, "fixture secure desktop"));
+    await Until(() => server.PeerStates[aSettings.DeviceId].Epoch == 2);
+    int beforeEpochInput = input.Count;
+    await server.SendInputAsync(aSettings.DeviceId, new(InputKind.KeyDown, Code: 5, ReceiverEpoch: 1));
+    await server.SendInputAsync(aSettings.DeviceId, new(InputKind.KeyDown, Code: 6, ReceiverEpoch: 2));
+    await Until(() => input.Count > beforeEpochInput);
+    Check(input.Count == beforeEpochInput + 1 && input.Last().Code == 6, "stale receiver epoch input is dropped while current secure input is delivered");
+    var sas = await server.RequestSecureAttentionAsync(aSettings.DeviceId);
+    Check(sas.Success && sasCalls == 1, "SAS is a distinct authenticated request with an epoch and result");
+    await server.SendClipboardAsync(new(ClipboardKind.Text, Text: "must not reach secure desktop"));
+    await a.SendClipboardAsync(new(ClipboardKind.Text, Text: "secure clipboard must not escape"));
+    await Task.Delay(200);
+    Check(!clips["a"].Any(p => p.Text == "must not reach secure desktop") && !clips["server"].Any(p => p.Text == "secure clipboard must not escape"), "secure receiver rejects clipboard in both directions");
+    Check(a.Peers.Count == 1 && server.Peers.Count == 3, "secure transition closes bulk without disconnecting input");
+    await a.SetReceiverStateAsync(new(3, true, false, true, false, desktop, "normal desktop"));
+    await Until(() => server.PeerStates[aSettings.DeviceId].Epoch == 3);
+    await server.SendClipboardAsync(new(ClipboardKind.Text, Text: "bulk resumes after unlock"), aSettings.DeviceId);
+    await Until(() => clips["a"].Any(p => p.Text == "bulk resumes after unlock"));
+    Check(!(await server.RequestSecureAttentionAsync(aSettings.DeviceId)).Success && sasCalls == 1, "unavailable SAS is not forwarded as keyboard input");
+    Check(a.Peers.Count == 1, "bulk reconnects after returning to a normal desktop");
+
+    string interrupted = Path.Combine(root, "secure-interrupted.bin");
+    using (var sparse = File.Create(interrupted)) sparse.SetLength(8 * 1024 * 1024);
+    bool securedDuringTransfer = false;
+    void SecureMidTransfer(TransferProgress progress)
+    {
+        if (progress.Name != "secure-interrupted.bin" || securedDuringTransfer) return;
+        securedDuringTransfer = true;
+        a.SetReceiverStateAsync(new(4, true, true, false, true, desktop, "secure during transfer")).GetAwaiter().GetResult();
+    }
+    a.TransferProgressChanged += SecureMidTransfer;
+    try { await a.SendClipboardAsync(new(ClipboardKind.File, FilePath: interrupted), bSettings.DeviceId); }
+    catch (Exception e) when (e is IOException or OperationCanceledException or ObjectDisposedException) { }
+    finally { a.TransferProgressChanged -= SecureMidTransfer; }
+    await Until(() => server.PeerStates[aSettings.DeviceId].Epoch == 4);
+    await Task.Delay(300);
+    Check(securedDuringTransfer && !clips["b"].Any(p => p.FileName == "secure-interrupted.bin") && a.Peers.Count == 1,
+        "secure transition interrupts in-flight file and prevents hub relay without dropping input");
+    await a.SetReceiverStateAsync(new(5, true, false, true, false, desktop, "normal after interrupted file"));
+    await Until(() => server.PeerStates[aSettings.DeviceId].Epoch == 5);
 
     string file = Path.Combine(root, "日本語 sample.bin");
     byte[] fileData = new byte[2 * 1024 * 1024];
@@ -125,6 +173,65 @@ try
         Check(Enumerable.Range(0, 300).All(i => events[i * 3].Kind == InputKind.KeyDown && events[i * 3 + 1].Kind == InputKind.KeyUp &&
             events[i * 3 + 2].Kind == InputKind.MouseMove && events[i * 3 + 2].X == i), "900 concurrent key/mouse events remain ordered during 100MB bulk transfer");
         Check(server.Peers.Count == 3 && b.Peers.Count == 1, "input connection remains live through maximum-size transfer");
+
+        async Task ControllerTransitionDuringTransfer(bool outbound, bool secure, long pausedEpoch)
+        {
+            string transition = secure ? "lock" : "pause";
+            string direction = outbound ? "outbound" : "inbound";
+            string name = $"controller-{transition}-{direction}-100MB.bin";
+            var source = outbound ? server : a;
+            int interrupted = 0, connectionDrops = 0;
+            long bytesAtTransition = 0;
+            void Transition(TransferProgress progress)
+            {
+                if (progress.Name != name || Interlocked.Exchange(ref interrupted, 1) != 0) return;
+                bytesAtTransition = progress.Completed;
+                server.SetReceiverStateAsync(new(pausedEpoch, false, secure, false, false, desktop, "controller " + transition)).GetAwaiter().GetResult();
+            }
+            void Disconnected(string peerId) => Interlocked.Increment(ref connectionDrops);
+            source.TransferProgressChanged += Transition;
+            server.PeerDisconnected += Disconnected;
+            try
+            {
+                // Interrupt after a real TLS payload chunk, never merely after an offer.
+                try
+                {
+                    await source.SendClipboardAsync(new(ClipboardKind.File, FilePath: largeFile, FileName: name),
+                        outbound ? aSettings.DeviceId : null).WaitAsync(TimeSpan.FromSeconds(10));
+                }
+                catch (Exception e) when (e is IOException or OperationCanceledException or ObjectDisposedException) { }
+                await Until(() => new[] { a, b, c }.All(peer => peer.PeerStates[serverSettings.DeviceId].Epoch == pausedEpoch));
+                Check(interrupted == 1 && bytesAtTransition is > 0 and < 100_000_000 && !clips.Values.Any(queue => queue.Any(value => value.FileName == name)),
+                    $"controller {transition} cancels real in-flight 100MB {direction} transfer before publication");
+                Check(connectionDrops == 0 && server.Peers.Count == 3 && new[] { a, b, c }.All(peer => peer.Peers.Count == 1),
+                    $"controller {transition} retains all three authenticated input sessions during {direction} cancellation");
+                await server.SetReceiverStateAsync(new(pausedEpoch + 1, true, false, true, false, desktop, "controller resumed"));
+                await Until(() => new[] { a, b, c }.All(peer => peer.PeerStates[serverSettings.DeviceId].Epoch == pausedEpoch + 1));
+                string fresh = "fresh after " + name;
+                await source.SendClipboardAsync(new(ClipboardKind.Text, Text: fresh));
+                string[] recipients = outbound ? ["a", "b", "c"] : ["server", "b", "c"];
+                await Until(() => recipients.All(label => clips[label].Any(value => value.Text == fresh)));
+                var receivedInput = new ConcurrentDictionary<string, int>();
+                Action<string, InputEvent> inputA = (_, value) => { if (value.Kind == InputKind.MouseMove && value.X == pausedEpoch) receivedInput["a"] = 1; };
+                Action<string, InputEvent> inputB = (_, value) => { if (value.Kind == InputKind.MouseMove && value.X == pausedEpoch) receivedInput["b"] = 1; };
+                Action<string, InputEvent> inputC = (_, value) => { if (value.Kind == InputKind.MouseMove && value.X == pausedEpoch) receivedInput["c"] = 1; };
+                a.InputReceived += inputA; b.InputReceived += inputB; c.InputReceived += inputC;
+                try
+                {
+                    foreach (var settings in new[] { aSettings, bSettings, cSettings })
+                        await server.SendInputAsync(settings.DeviceId, new(InputKind.MouseMove, X: pausedEpoch, Y: 80));
+                    await Until(() => receivedInput.Count == 3);
+                }
+                finally { a.InputReceived -= inputA; b.InputReceived -= inputB; c.InputReceived -= inputC; }
+                Check(connectionDrops == 0 && !clips.Values.Any(queue => queue.Any(value => value.FileName == name)),
+                    $"fresh controller epoch resumes clipboard and all input without stale {direction} payload after {transition}");
+            }
+            finally { source.TransferProgressChanged -= Transition; server.PeerDisconnected -= Disconnected; }
+        }
+        await ControllerTransitionDuringTransfer(outbound: true, secure: false, pausedEpoch: 2);
+        await ControllerTransitionDuringTransfer(outbound: false, secure: false, pausedEpoch: 4);
+        await ControllerTransitionDuringTransfer(outbound: true, secure: true, pausedEpoch: 6);
+        await ControllerTransitionDuringTransfer(outbound: false, secure: true, pausedEpoch: 8);
     }
 
     bSettings.ClipboardEnabled = false;
@@ -239,8 +346,8 @@ async Task AttemptExtraBulk(PeerTransport client, string kind, string descriptio
         EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
         CertificateRevocationCheckMode = X509RevocationMode.NoCheck
     }, timeout.Token);
-    await WriteFrame(ssl, new { Type = "hello", Protocol = 1, Id = aSettings.DeviceId, Name = aSettings.DeviceName,
-        Channel = "bulk", Slot = 2, Session = session, Desktop = desktop }, timeout.Token);
+    await WriteFrame(ssl, new { Type = "hello", Protocol = 2, Id = aSettings.DeviceId, Name = aSettings.DeviceName,
+        Channel = "bulk", Slot = 2, Session = session, Desktop = desktop, State = new ReceiverState(1, true, false, true, false, desktop, "normal") }, timeout.Token);
     using var hello = await ReadFrame(ssl, timeout.Token);
     await WriteFrame(ssl, new { Type = "auth", Accepted = true }, timeout.Token);
     using var auth = await ReadFrame(ssl, timeout.Token);
