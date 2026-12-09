@@ -1,0 +1,2 @@
+SUBSYSTEM=="misc", KERNEL=="uinput", TAG+="systemd", RUN+="/usr/bin/setfacl -m u:sarukey-input:rw /dev/uinput"
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="SaruKey Virtual Pointer", ENV{ID_INPUT}="1", ENV{ID_INPUT_MOUSE}="1", ENV{ID_INPUT_TOUCHSCREEN}="", ENV{ID_INPUT_TABLET}="", ENV{ID_INPUT_JOYSTICK}=""

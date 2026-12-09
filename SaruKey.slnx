@@ -2,6 +2,7 @@
   <Folder Name="/src/">
     <Project Path="src/SaruKey.App/SaruKey.App.csproj" />
     <Project Path="src/SaruKey.Core/SaruKey.Core.csproj" />
+    <Project Path="src/SaruKey.Linux/SaruKey.Linux.csproj" />
     <Project Path="src/SaruKey.Windows/SaruKey.Windows.csproj" />
     <Project Path="src/SaruKey.Receiver/SaruKey.Receiver.csproj" />
     <Project Path="src/SaruKey.Broker/SaruKey.Broker.csproj" />
@@ -10,6 +11,7 @@
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/SaruKey.CoreTests/SaruKey.CoreTests.csproj" />
+    <Project Path="tests/SaruKey.LinuxTests/SaruKey.LinuxTests.csproj" />
     <Project Path="tests/SaruKey.NetworkTests/SaruKey.NetworkTests.csproj" />
     <Project Path="tests/SaruKey.UpdateTests/SaruKey.UpdateTests.csproj" />
     <Project Path="tests/SaruKey.WindowsTests/SaruKey.WindowsTests.csproj" />

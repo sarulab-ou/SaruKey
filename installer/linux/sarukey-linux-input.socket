@@ -1,0 +1,9 @@
+[Unit]
+Description=SaruKey local input socket
+
+[Socket]
+ListenStream=/run/sarukey-linux-input.sock
+SocketUser=sarukey-linux
+SocketGroup=sarukey-linux
+SocketMode=0600
+RemoveOnStop=yes

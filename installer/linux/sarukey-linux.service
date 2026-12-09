@@ -1,0 +1,28 @@
+[Unit]
+Description=SaruKey Linux slave receiver
+Requires=sarukey-linux-input.socket
+After=sarukey-linux-input.socket network.target
+ConditionPathExists=/var/lib/sarukey-linux/receiver.json
+
+[Service]
+Type=notify
+NotifyAccess=main
+TimeoutStartSec=25s
+ExecStart=/opt/sarukey-linux/SaruKey.Linux serve
+User=sarukey-linux
+Group=sarukey-linux
+StateDirectory=sarukey-linux
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=graphical.target

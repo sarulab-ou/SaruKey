@@ -20,7 +20,9 @@ v0.2.7では、登録済みPCへの再接続をショートカットから試行
 
 v0.2.8では、タスクバー・通知領域・アプリのウィンドウ・セットアップで使うアイコンを統一し、更新画面で進捗バーと割合、受信済みの容量を表示します。
 
-v0.2.9では、接続中でも画面端切り替えのオン・オフを変更できます。新規設定では平文TCPがオンで、共通キーは設定画面に初めから表示します。本体0.1.0は一度だけ手動移行し、0.2.0以降はアプリ内更新を利用します。[v0.2.9の配布物](https://github.com/sarulab-ou/SaruKey/releases/tag/v0.2.9)
+v0.2.9では、接続中でも画面端切り替えのオン・オフを変更できます。新規設定では平文TCPがオンで、共通キーは設定画面に初めから表示します。
+
+v0.2.10では、Ubuntu Desktop x64向けのLinux slave検証版を同じリリースで配布します。Windowsのアプリ内更新は引き続きWindows用インストーラを取得します。 [v0.2.10の配布物](https://github.com/sarulab-ou/SaruKey/releases/tag/v0.2.10)
 
 ## ビルド
 
@@ -34,19 +36,20 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-setup.ps1
 dotnet run --project tests/SaruKey.NetworkTests -c Release -- --large-transfer
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1 -Version 0.2.9
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1 -Version 0.2.10
 ```
 
 NSISは`-NsisPath`、`NSIS_PATH`、PATH、既定のインストール先を優先します。見つからない場合は固定版3.13をダウンロードし、固定SHA-256を照合して`artifacts/tools`へ配置します。初回のみネット接続が必要です。同梱.NETランタイムのライセンス・第三者通知も収録します。
 
 バージョンは`Directory.Build.props`と一致させます。既存の出力先は上書きしません。再作成する場合は`-OutputDirectory`で`artifacts`内の別の出力先を指定します。
 
-| `artifacts/release-0.2.9/`の配布物 | 用途 |
+| GitHub Releaseの配布物 | 用途 |
 |---|---|
-| `SaruKey_0.2.9_x64-setup.exe` | 初回導入・手動更新・アプリ内更新に使う管理者インストーラ |
-| `SHA256SUMS` | インストーラのSHA-256 |
+| `SaruKey_0.2.10_x64-setup.exe` | Windowsの初回導入・手動更新・アプリ内更新に使う管理者インストーラ |
+| `SaruKey_0.2.10_linux-x64.tar.gz` | Ubuntu x64のslave検証用パッケージ |
+| `SHA256SUMS` | 上記2点のSHA-256 |
 
-サービス版で公開するのはこの2点です。ZIP置換は使用しません。未署名のため、チェックサム検証をコード署名の代わりとは扱いません。
+Linuxのローカルビルドと導入は[Ubuntu向けガイド](linux.md)を参照してください。GitHub Actionsが両OSの成果物とチェックサムを同じリリースに公開します。配布物は未署名です。
 
 ## 導入と更新の動作
 
@@ -72,7 +75,7 @@ SCMへの実登録、LocalServiceでの証明書利用、ProgramFilesの実際�
 
 1. `Directory.Build.props`の版を上げ、対応するリリースノートに変更内容と実機受入の実際の状態を記載する。
 2. 実機未検証の正式公開を利用者が指定した場合は、その公開承認をリリースノートへ記録する。未実施を合格へ書き換えない。
-3. 正式版タグからビルド・自動テスト・パッケージ化・隔離セットアップ検証を実行し、インストーラとSHA256SUMSを公開する。
+3. 正式版タグからビルド・自動テスト・パッケージ化・隔離セットアップ検証を実行し、Windows用インストーラ、Linux slaveのパッケージ、SHA256SUMSを公開する。
 4. 公開後の配布物と、旧版から「ヘルプ → 更新」で検出できることを確認する。
 
 GitHub Actionsは正式版タグまたは明示的な手動実行でビルドします。正式公開は、自動検証に加え、リリースノートに`実機受入: 合格`または`公開承認: 利用者指定（実機受入未完了）`という独立した行がある場合に進みます。後者は実機未検証での正式公開を明示的に指定された場合だけ記載します。

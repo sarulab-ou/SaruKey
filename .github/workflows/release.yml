@@ -1,4 +1,4 @@
-name: Build Windows release
+name: Build release
 on:
   push:
     # Prereleases use already validated assets and explicit manual publication.
@@ -56,8 +56,24 @@ jobs:
           name: windows-release
           path: artifacts/release-${{ steps.version.outputs.version }}/*
           if-no-files-found: error
+  package-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Test Linux receiver
+        run: dotnet run --project tests/SaruKey.LinuxTests -c Release
+      - name: Package Linux receiver
+        run: sh scripts/package-linux.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-release
+          path: artifacts/SaruKey_*_linux-x64.tar.gz
+          if-no-files-found: error
   publish:
-    needs: package
+    needs: [package, package-linux]
     if: startsWith(github.ref, 'refs/tags/') || inputs.publish == true
     runs-on: ubuntu-latest
     permissions:
@@ -67,6 +83,10 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: windows-release
+          path: release
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-release
           path: release
       - name: Publish release
         working-directory: release
@@ -83,4 +103,7 @@ jobs:
             echo 'Release notes must record passed acceptance or explicit authorization to publish with acceptance pending.' >&2
             exit 1
           fi
-          gh release create "v${RELEASE_VERSION}" "SaruKey_${RELEASE_VERSION}_x64-setup.exe" SHA256SUMS --target "$RELEASE_COMMIT" --title "SaruKey ${RELEASE_VERSION}" --notes-file "$notes_file" --latest
+          linux_archive="SaruKey_${RELEASE_VERSION}_linux-x64.tar.gz"
+          sha256sum -c SHA256SUMS
+          sha256sum "$linux_archive" >> SHA256SUMS
+          gh release create "v${RELEASE_VERSION}" "SaruKey_${RELEASE_VERSION}_x64-setup.exe" "$linux_archive" SHA256SUMS --target "$RELEASE_COMMIT" --title "SaruKey ${RELEASE_VERSION}" --notes-file "$notes_file" --latest
