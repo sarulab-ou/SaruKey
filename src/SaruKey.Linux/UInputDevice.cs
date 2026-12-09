@@ -17,17 +17,20 @@ internal sealed class UInputDevice : IDisposable
             Native.libevdev_set_name(description, name);
             foreach (uint code in keys)
                 Check(Native.libevdev_enable_event_code(description, Key, code, 0));
-            if (pointer)
-            {
-                var axis = new AxisInfo { Maximum = InputFrame.AxisMaximum, Resolution = 20 };
-                Check(Native.EnableAxis(description, Absolute, 0, ref axis));
-                Check(Native.EnableAxis(description, Absolute, 1, ref axis));
-                foreach (uint code in new uint[] { 0, 1, 6, 8 }) // REL_X, REL_Y, REL_HWHEEL, REL_WHEEL
-                    Check(Native.libevdev_enable_event_code(description, Relative, code, 0));
-            }
+            if (pointer) ConfigurePointerAxes(description);
             Check(Native.libevdev_uinput_create_from_device(description, OpenManaged, out device));
         }
         finally { Native.libevdev_free(description); }
+    }
+
+    internal static void ConfigurePointerAxes(nint description)
+    {
+        var axis = new AxisInfo { Maximum = InputFrame.AxisMaximum, Resolution = 20 };
+        Check(Native.EnableAxis(description, Absolute, 0, ref axis));
+        Check(Native.EnableAxis(description, Absolute, 1, ref axis));
+        // Motion uses ABS_X/Y; advertising REL_X/Y makes Xorg prefer relative motion.
+        foreach (uint code in new uint[] { 6, 8 }) // REL_HWHEEL, REL_WHEEL
+            Check(Native.libevdev_enable_event_code(description, Relative, code, 0));
     }
 
     public void Write(uint type, uint code, int value) => Check(Native.libevdev_uinput_write_event(device, type, code, value));

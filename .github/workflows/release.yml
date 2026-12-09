@@ -63,6 +63,10 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
+      - name: Install libevdev for Linux tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libevdev2
       - name: Test Linux receiver
         run: dotnet run --project tests/SaruKey.LinuxTests -c Release
       - name: Package Linux receiver

@@ -364,3 +364,17 @@ Ubuntu 24.04のWSL1環境で、通常起動時の新規登録拒否、管理者�
 平文TCPを既定にした後の検証では、旧設定ファイルからの移行、指紋が一致しないmasterの拒否、平文TCPでの登録と入力、切断時の押下解除要求、登録済みのmasterとの再接続を同じ隔離環境で確認しました。明示的にTLSを選んだ場合の設定の再読み込みと接続も確認しました。
 
 Linux slaveの通信方式を平文TCPに固定した後も、以前のTLS設定から共通キーと端末登録を引き継げること、入力の受け渡しと再接続ができることを確認しました。
+
+### テレビ用UbuntuのXfce/X11でのマウス修正
+
+2026-12-09に、Ubuntu 24.04のXfce/X11で、Windows masterからの認証とキーボード入力は成功する一方、ポインターが動かないことを確認しました。仮想マウスは`ABS_X/Y`で移動を送信しますが、修正前は`REL_X/Y`も宣言しており、この環境の`xinput`では移動軸が`Rel X/Y`でした。修正では`REL_X/Y`の宣言を除き、`ABS_X/Y`、ボタン、縦横のホイールと通信プロトコルを維持しました。
+
+| 確認項目 | 結果 |
+|---|---|
+| テレビ用Ubuntuのログイン済みXfce/X11 | 修正後は`Abs X/Y`と`Mode: absolute`で認識。利用者が移動・クリック・スクロールを確認 |
+| サービスの再起動 | 保存済み端末登録で自動再接続を確認 |
+| 未検証 | OS再起動後、ログイン前画面、Wayland |
+
+実機で使ったのは公開版v0.2.10（`3dcc52a1b152b6109bcb83a678ef8d961fde72de`）を基にしたローカル修正版です。Ubuntu側で`SaruKey.Linux.dll`と`.pdb`を置き換え、SaruKeyサービスだけを再起動しました。適用前のファイルはテレビ側の`/var/backups/sarukey-linux-before-pointer-fix-20261209T085931Z`に保存しました。根拠はテレビ用セットアップの`logs/`にある`sarukey-pointer-fix-source.patch`、`sarukey-pointer-fix-verification.log`、`sarukey-pointer-fix-20261209.json`と利用者の報告です。
+
+引き継ぎ時は、仮想デバイス作成時と同じ処理で組み立てたlibevdevのデバイス定義を検査しました。`ABS_X/Y`あり、`REL_X/Y`なし、縦横のホイールありを確認し、隔離コピーで`REL_X/Y`を戻すと新しいテストが失敗することも確認しました。LinuxTestsの18チェックとLinux x64のself-contained publishは成功しました。既存の通信テストは入力IPCをモック化しており、追加テストはlibevdevのデバイス定義を検査します。引き継ぎ作業ではテレビ側への再適用やXorg上での再試験は行っていません。 [libevdevの軸宣言API](https://www.freedesktop.org/software/libevdev/doc/latest/group__kernel.html)

@@ -1,18 +1,20 @@
-# SaruKey v0.2.10
+# SaruKey v0.2.11
 
 同じLAN内の最大4台で、1組のマウス・キーボードを共有するWindowsアプリです。masterをPC 1、slaveをPC 2〜4として、画面端やショートカットで切り替えます。
 
 v0.2.10から、Ubuntu Desktopのログイン画面を対象としたLinux slaveの検証版も配布します。通信は平文TCPです。 [Ubuntu向けガイド](docs/linux.md)
 
+v0.2.11では、Ubuntu 24.04のXfce/X11でLinux slaveのポインターが動かない問題を修正しました。 [実機確認とテストの記録](docs/validation.md)
+
 **v0.2.9では、masterの設定画面で画面端からのPC切り替えをオン・オフできます。** オフでもショートカットと画面のPCボタンで切り替えられます。
 
 **v0.2.7から、`master` はPC 1固定で、PC 2〜4の割り当てとIP指定は `master` 側で行います。** Ctrl + Alt + 2〜4で登録済みの端末に再接続できます。ログ欄には「ログをクリア」を追加しました。
 
-**v0.2.1から正式リリースとして配布し、「ヘルプ → 更新を確認…」で取得できます。** 利用者の指定により公開区分を変更しました。別PC間の通信、実サービスの導入・更新・削除とログイン・ロック・UAC画面操作は、引き続き実機確認待ちです。正式公開を実機試験の合格とは扱いません。
+**v0.2.1から正式リリースとして配布し、「ヘルプ → 更新を確認…」で取得できます。** Windows同士の別PC間通信、Windowsサービスの導入・更新・削除、ログイン・ロック・UAC画面操作には実機確認待ちの項目があります。UbuntuのXfce/X11で修正版を確認した範囲も、検証記録に記載しています。 [検証記録](docs/validation.md)
 
 新規設定では `master`・`slave` ともに「平文TCP（暗号化なし）」がオンです。共通キーの「表示」も初めからオンです。保存済みの通信方式、端末登録済みの証明書、従来の共通キーを引き継ぎます。
 
-[Windows x64 インストーラ](https://github.com/sarulab-ou/SaruKey/releases/download/v0.2.10/SaruKey_0.2.10_x64-setup.exe) · [Ubuntu x64 検証版](https://github.com/sarulab-ou/SaruKey/releases/download/v0.2.10/SaruKey_0.2.10_linux-x64.tar.gz) · [SHA256SUMS](https://github.com/sarulab-ou/SaruKey/releases/download/v0.2.10/SHA256SUMS) · [リリースの詳細](https://github.com/sarulab-ou/SaruKey/releases/tag/v0.2.10)
+[Windows x64 インストーラ](https://github.com/sarulab-ou/SaruKey/releases/download/v0.2.11/SaruKey_0.2.11_x64-setup.exe) · [Ubuntu x64 検証版](https://github.com/sarulab-ou/SaruKey/releases/download/v0.2.11/SaruKey_0.2.11_linux-x64.tar.gz) · [SHA256SUMS](https://github.com/sarulab-ou/SaruKey/releases/download/v0.2.11/SHA256SUMS) · [リリースの詳細](https://github.com/sarulab-ou/SaruKey/releases/tag/v0.2.11)
 
 [インストール](#インストール) · [使い方](#使い方) · [検証記録](docs/validation.md) · [リリース一覧](https://github.com/sarulab-ou/SaruKey/releases)
 
@@ -28,14 +30,14 @@ masterはログイン・ロック解除済みである必要があります。ma
 
 ## インストール
 
-1. リリースから取得した `SaruKey_0.2.10_x64-setup.exe` を実行し、管理者承認を行います。.NETランタイムは同梱します。
+1. リリースから取得した `SaruKey_0.2.11_x64-setup.exe` を実行し、管理者承認を行います。.NETランタイムは同梱します。
 2. 本体を `%ProgramFiles%\SaruKey` に導入します。スタートメニューを作成し、全ユーザーのデスクトップショートカットは任意で選択できます。
 3. サービス、受信設定、プライベート／ドメインのローカルネットワークに限定したファイアウォール規則を登録します。
 4. 必要な場合だけ「サービスからCtrl + Alt + Deleteの送信を許可」を選びます。初期値はオフで、既存の制限ポリシーは上書きしません。
 
 インストーラは管理者承認が済むまで受信サービスを停止しません。手動更新・削除の前には、各ログインセッションのSaruKey設定アプリを終了してください。配布物は未署名です。
 
-Windowsのローカルビルドは `artifacts/release-0.2.10/` にインストーラと `SHA256SUMS` を出力します。以前の配布物も取得できます。 [ビルド・配布手順](docs/releases.md)
+Windowsのローカルビルドは `artifacts/release-0.2.11/` にインストーラと `SHA256SUMS` を出力します。以前の配布物も取得できます。 [ビルド・配布手順](docs/releases.md)
 
 ## 使い方
 
@@ -117,9 +119,9 @@ masterの「PCの配置」の横にある「画面端でPCを切り替える」�
 
 ### 更新と削除
 
-Windowsの「ヘルプ → 更新を確認…」から、インストール済みの版より新しい正式リリースを確認できます。本体0.2.0〜0.2.9は同じ操作で0.2.10へ更新できます。更新の適用時にはWindowsの管理者承認が必要です。
+Windowsの「ヘルプ → 更新を確認…」から、インストール済みの版より新しい正式リリースを確認できます。本体0.2.0〜0.2.10は同じ操作で0.2.11へ更新できます。更新の適用時にはWindowsの管理者承認が必要です。
 
-本体0.1.0は旧ZIP形式しか認識できないため、今回だけインストーラで手動移行してください。旧アプリを「ファイル → 終了」で閉じてから導入し、`%ProgramFiles%\SaruKey\SaruKey.exe`を起動してタイトルが0.2.10になったことを確認します。古い個人用ショートカットが残る場合があります。
+本体0.1.0は旧ZIP形式しか認識できないため、今回だけインストーラで手動移行してください。旧アプリを「ファイル → 終了」で閉じてから導入し、`%ProgramFiles%\SaruKey\SaruKey.exe`を起動してタイトルが0.2.11になったことを確認します。古い個人用ショートカットが残る場合があります。
 
 「ヘルプ → 更新を確認…」は正式リリースのインストーラを取得し、SHA-256を確認してからWindowsの管理者承認を求めます。承認後に設定アプリを終了し、セットアップ画面を表示せずサービス停止・置換・起動確認を行い、SaruKeyを開き直します。通常はPC自体の再起動は不要です。管理者承認を取り消した場合は、更新のためにアプリやサービスを終了しません。更新時にデスクトップショートカットやCtrl + Alt + Deleteの許可設定を変更しません。
 
@@ -155,7 +157,7 @@ $env:PYTHONIOENCODING="utf-8"
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-setup.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1 -Version 0.2.10
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1 -Version 0.2.11
 ```
 
 自動テストは入力をユーザーの画面へ注入せず、実製品のサービスも導入しません。実機受入項目は[検証記録](docs/validation.md)に記載します。Git操作は既定の `Ubuntu-24.04-WSL1`／`saru` を使用します。同梱.NETランタイムのライセンスと第三者通知は `licenses/` に含めます。

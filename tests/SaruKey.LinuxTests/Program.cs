@@ -19,12 +19,37 @@ catch (InvalidDataException) { Console.WriteLine("PASS unknown IPC operation was
 Check(LinuxKeyMap.Keyboard(0x04) == 30 && LinuxKeyMap.Keyboard(0xe4) == 97 && LinuxKeyMap.Keyboard(0x8a) == 92 &&
     LinuxKeyMap.Mouse(2) == 0x111, "physical keyboard and mouse buttons map to Linux event codes");
 
-if (OperatingSystem.IsLinux()) await LinuxFixtureAsync();
+if (OperatingSystem.IsLinux())
+{
+    CheckPointerAxes();
+    await LinuxFixtureAsync();
+}
 
 static void Check(bool condition, string text)
 {
     if (!condition) throw new Exception(text);
     Console.WriteLine("PASS " + text);
+}
+
+static void CheckPointerAxes()
+{
+    const uint evRel = 2, evAbs = 3;
+    nint description = Native.libevdev_new();
+    if (description == 0) throw new InvalidOperationException("Could not create a libevdev test device description.");
+    try
+    {
+        UInputDevice.ConfigurePointerAxes(description);
+        Check(Native.libevdev_has_event_code(description, evAbs, 0) != 0 &&
+              Native.libevdev_has_event_code(description, evAbs, 1) != 0,
+            "the virtual pointer declares ABS_X and ABS_Y");
+        Check(Native.libevdev_has_event_code(description, evRel, 0) == 0 &&
+              Native.libevdev_has_event_code(description, evRel, 1) == 0,
+            "the virtual pointer omits REL_X and REL_Y");
+        Check(Native.libevdev_has_event_code(description, evRel, 6) != 0 &&
+              Native.libevdev_has_event_code(description, evRel, 8) != 0,
+            "the virtual pointer retains horizontal and vertical wheel axes");
+    }
+    finally { Native.libevdev_free(description); }
 }
 
 [SupportedOSPlatform("linux")]
@@ -170,4 +195,7 @@ static int FreeUdpPort()
 internal static class Native
 {
     [DllImport("libc")] internal static extern int kill(int pid, int signal);
+    [DllImport("libevdev.so.2")] internal static extern nint libevdev_new();
+    [DllImport("libevdev.so.2")] internal static extern void libevdev_free(nint device);
+    [DllImport("libevdev.so.2")] internal static extern int libevdev_has_event_code(nint device, uint type, uint code);
 }
