@@ -83,7 +83,7 @@ internal sealed partial class MainForm
     private async Task ReconnectAndSwitchAsync(PeerTransport target, ReceiverSwitch request)
     {
         var token = request.Deadline.Token;
-        string timedOut = $"PC {request.Slot} の入力を再開できませんでした。slaveの受信状態を確認してください。";
+        string? failure = null;
         try
         {
             for (;;)
@@ -102,7 +102,7 @@ internal sealed partial class MainForm
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception error)
         {
-            timedOut = $"PC {request.Slot} に再接続できません: {error.Message}";
+            failure = $"PC {request.Slot} に再接続できません: {error.Message}";
         }
         finally
         {
@@ -111,7 +111,9 @@ internal sealed partial class MainForm
                 if (ReferenceEquals(pendingReceiverSwitch, request))
                 {
                     pendingReceiverSwitch = null;
-                    Log(timedOut);
+                    Log(failure ?? (target.Peers.Any(peer => peer.Id == request.Id)
+                        ? $"PC {request.Slot} に接続しましたが、入力の準備を確認できませんでした。slaveの受信状態を確認してください。"
+                        : $"PC {request.Slot} に再接続できませんでした。両PCのLAN接続とslaveの受信状態を確認してください。"));
                     Ui(RefreshComputers);
                 }
                 request.Deadline.Dispose();

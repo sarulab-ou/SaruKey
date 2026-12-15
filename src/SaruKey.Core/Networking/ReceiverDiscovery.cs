@@ -7,7 +7,10 @@ using SaruKey.Core.Services;
 
 namespace SaruKey.Core.Networking;
 
-public sealed record DiscoveredReceiver(string Name, string Host, int Port, string DeviceId, string Fingerprint, bool AlreadyConnected = false);
+public sealed record DiscoveredReceiver(string Name, string Host, int Port, string DeviceId, string Fingerprint, bool AlreadyConnected = false)
+{
+    internal IPAddress? SearchInterface { get; init; }
+}
 
 internal sealed record ReceiverDiscoveryPacket(string Type, string Nonce, string? Id = null, string? Name = null,
     string? Fingerprint = null, string? Challenge = null, string? ControllerId = null,
@@ -70,30 +73,45 @@ public static partial class DiscoveryService
 
     public static async Task<IReadOnlyList<DiscoveredReceiver>> DiscoverReceiversAsync(int port = 47123, CancellationToken cancellationToken = default)
     {
+        var candidates = await DiscoverReceiverCandidatesAsync(port, cancellationToken).ConfigureAwait(false);
+        return candidates.DistinctBy(p => p.DeviceId).OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    internal static async Task<DiscoveredReceiver[]> DiscoverReceiverCandidatesAsync(int port, CancellationToken ct)
+    {
         if (port is < 1024 or > 65535) throw new ArgumentOutOfRangeException(nameof(port));
-        using var socket = new UdpClient(AddressFamily.InterNetwork) { EnableBroadcast = true };
-        socket.Client.Bind(new IPEndPoint(IPAddress.Any, 0));
-        string nonce = Guid.NewGuid().ToString("N");
-        byte[] query = JsonSerializer.SerializeToUtf8Bytes(new ReceiverDiscoveryPacket("sarukey-receiver-query-2", nonce));
-        foreach (var address in BroadcastAddresses())
-            try { await socket.SendAsync(query, new IPEndPoint(address, port), cancellationToken).ConfigureAwait(false); }
-            catch (SocketException) { /* A disconnected adapter must not prevent other adapters from working. */ }
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        ct.ThrowIfCancellationRequested();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(2));
-        var result = new Dictionary<string, DiscoveredReceiver>();
+        var results = await Task.WhenAll(BroadcastRoutes().Select(route => QueryReceiverRouteAsync(route.Local, route.Destination,
+            port, timeout.Token))).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        return results.SelectMany(result => result).ToArray();
+    }
+
+    private static async Task<DiscoveredReceiver[]> QueryReceiverRouteAsync(IPAddress local, IPAddress destination, int port, CancellationToken ct)
+    {
+        var result = new Dictionary<(string Id, IPAddress Address, int Port), DiscoveredReceiver>();
         try
         {
-            while (true)
+            using var socket = new UdpClient(new IPEndPoint(local, 0)) { EnableBroadcast = true };
+            string nonce = Guid.NewGuid().ToString("N");
+            byte[] query = JsonSerializer.SerializeToUtf8Bytes(new ReceiverDiscoveryPacket("sarukey-receiver-query-2", nonce));
+            await socket.SendAsync(query, new IPEndPoint(destination, port), ct).ConfigureAwait(false);
+            while (result.Count < 128)
             {
-                var packet = await ReceiveReceiverPacketAsync(socket, timeout.Token).ConfigureAwait(false);
+                var packet = await ReceiveReceiverPacketAsync(socket, ct).ConfigureAwait(false);
                 var response = ParseReceiverPacket(packet.Buffer);
                 if (!ValidAdvertisement(response, nonce)) continue;
-                result[response!.Id!] = new(response.Name!, packet.RemoteEndPoint.Address.ToString(),
-                    packet.RemoteEndPoint.Port, response.Id!, response.Fingerprint!, response.Connected);
+                var endpoint = packet.RemoteEndPoint;
+                result[(response!.Id!, endpoint.Address, endpoint.Port)] = new(response.Name!, endpoint.Address.ToString(),
+                    endpoint.Port, response.Id!, response.Fingerprint!, response.Connected)
+                    { SearchInterface = local.Equals(IPAddress.Any) ? null : local };
             }
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { }
-        return result.Values.OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ToArray();
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (SocketException) { /* One adapter can disappear while the other searches are still usable. */ }
+        return result.Values.ToArray();
     }
 
     internal static ReceiverDiscoveryPacket? ParseReceiverPacket(byte[] bytes)
@@ -128,21 +146,25 @@ public static partial class DiscoveryService
     internal static string AcknowledgementProof(string key, ReceiverDiscoveryPacket packet) => SharedConnectionKey.Mac(key,
         "SaruKey receiver invitation acknowledgement v2", InvitationProof(key, packet));
 
-    private static IEnumerable<IPAddress> BroadcastAddresses()
+    private static IEnumerable<(IPAddress Local, IPAddress Destination)> BroadcastRoutes()
     {
-        var result = new HashSet<IPAddress> { IPAddress.Broadcast, IPAddress.Loopback };
+        var routes = new List<(IPAddress Local, IPAddress Destination)> { (IPAddress.Loopback, IPAddress.Loopback) };
         try
         {
             foreach (var adapter in NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus == OperationalStatus.Up))
             foreach (var address in adapter.GetIPProperties().UnicastAddresses.Where(a => a.Address.AddressFamily == AddressFamily.InterNetwork))
             {
                 var ip = address.Address.GetAddressBytes(); var mask = address.IPv4Mask.GetAddressBytes();
-                if (ip.Length == 4 && mask.Length == 4)
-                    result.Add(new IPAddress(ip.Zip(mask, (a, m) => (byte)(a | ~m)).ToArray()));
+                if (!IPAddress.IsLoopback(address.Address) && mask.Length == 4)
+                {
+                    var broadcast = new IPAddress(ip.Zip(mask, (a, m) => (byte)(a | ~m)).ToArray());
+                    if (!broadcast.Equals(address.Address)) routes.Add((address.Address, broadcast));
+                }
             }
         }
         catch (NetworkInformationException) { }
-        return result;
+        routes.Add((IPAddress.Any, IPAddress.Broadcast));
+        return routes.Distinct();
     }
 }
 
@@ -153,27 +175,66 @@ public sealed partial class PeerTransport
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, ExpectedReceiver> _expectedReceivers = new();
     // Optional hints for this transport session only. Reconnection still requires the existing pin.
     private readonly Dictionary<string, DiscoveredReceiver> _receiverHints = new();
-    private sealed record InvitedController(string Host, int ControlPort, int BulkPort, string Id, string Fingerprint, int Slot);
+    private sealed record InvitedController(string Host, int ControlPort, int BulkPort, string Id, string Fingerprint, int Slot,
+        long Expires = long.MaxValue);
     private sealed record ExpectedReceiver(string Fingerprint, int Slot, long Expires, bool AllowEnrollment,
         TaskCompletionSource<bool> Connected);
     private sealed record DiscoveryChallenge(string Nonce, IPAddress Source, long Issued);
 
     private void StartReceiverDiscovery(CancellationToken ct)
     {
-        _discovery = new UdpClient(new IPEndPoint(IPAddress.Any, _settings.DiscoveryPort));
-        ReportReceiverDiagnostic("bind", $"検索・IP指定を待受中。IPv4 UDP {_settings.DiscoveryPort}（全インターフェース）。");
-        Track(RespondAsReceiverAsync(_discovery, ct));
+        int port = _settings.DiscoveryPort;
+        var socket = new UdpClient(new IPEndPoint(IPAddress.Any, port));
+        Track(MaintainReceiverDiscoveryAsync(socket, port, RespondAsReceiverAsync, error =>
+            ReportReceiverDiagnostic("discovery-error", $"検索の待受を再開します。UDP {port} ({error.SocketErrorCode})。"), ct));
         Status("masterからの検索・接続を待っています。");
     }
+
+    // The initial bind is synchronous so an occupied port is still reported during startup.
+    // After startup this loop owns each socket until it fails or the receiver stops.
+    internal static async Task MaintainReceiverDiscoveryAsync(UdpClient initial, int port,
+        Func<UdpClient, CancellationToken, Task> respond, Action<SocketException> reportFailure, CancellationToken ct)
+    {
+        UdpClient? pending = initial;
+        try
+        {
+            while (true)
+            {
+                try
+                {
+                    using var socket = pending ?? new UdpClient(new IPEndPoint(IPAddress.Any, port));
+                    pending = null;
+                    ct.ThrowIfCancellationRequested();
+                    await respond(socket, ct).ConfigureAwait(false);
+                    return;
+                }
+                catch (SocketException error) when (!ct.IsCancellationRequested)
+                {
+                    reportFailure(error);
+                }
+                await Task.Delay(TimeSpan.FromSeconds(1), ct).ConfigureAwait(false);
+            }
+        }
+        catch (Exception e) when (ct.IsCancellationRequested && e is OperationCanceledException or SocketException or ObjectDisposedException) { }
+    }
+
     private async Task RespondAsReceiverAsync(UdpClient socket, CancellationToken ct)
     {
+        ReportReceiverDiagnostic("bind", $"検索・IP指定を待受中。IPv4 UDP {((IPEndPoint)socket.Client.LocalEndPoint!).Port}（全インターフェース）。");
         var challenges = new Dictionary<string, DiscoveryChallenge>();
         long window = Environment.TickCount64; int queries = 0;
         try
         {
             while (!ct.IsCancellationRequested)
             {
-                var datagram = await DiscoveryService.ReceiveReceiverPacketAsync(socket, ct).ConfigureAwait(false);
+                UdpReceiveResult datagram;
+                try { datagram = await socket.ReceiveAsync(ct).ConfigureAwait(false); }
+                catch (SocketException e) when (!ct.IsCancellationRequested && e.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionRefused)
+                {
+                    // ICMP from a departed requester can surface on the next Windows receive.
+                    await Task.Delay(100, ct).ConfigureAwait(false);
+                    continue;
+                }
                 var packet = DiscoveryService.ParseReceiverPacket(datagram.Buffer);
                 if (packet is null || !Guid.TryParseExact(packet.Nonce, "N", out _)) continue;
                 long now = Environment.TickCount64;
@@ -234,7 +295,7 @@ public sealed partial class PeerTransport
                         continue;
                     }
                     if (!_invitations.Writer.TryWrite(new(datagram.RemoteEndPoint.Address.ToString(), packet.ControlPort,
-                        packet.BulkPort, packet.ControllerId!, packet.ControllerFingerprint!, packet.Slot)))
+                        packet.BulkPort, packet.ControllerId!, packet.ControllerFingerprint!, packet.Slot, now + 15_000)))
                     {
                         ReportReceiverDiagnostic("invite-busy", "接続依頼を見送りました。前の依頼を処理中です。");
                         continue;
@@ -247,11 +308,6 @@ public sealed partial class PeerTransport
             }
         }
         catch (Exception e) when (ct.IsCancellationRequested && e is OperationCanceledException or SocketException or ObjectDisposedException) { }
-        catch (SocketException e)
-        {
-            ReportReceiverDiagnostic("discovery-error", $"検索の待受が終了しました。UDP {_settings.DiscoveryPort} ({e.SocketErrorCode})。");
-            throw;
-        }
     }
 
     public async Task<RemoteCommandResult> ConnectReceiverAtAsync(DiscoveredReceiver receiver, int requestedSlot, CancellationToken cancellationToken = default)
@@ -268,25 +324,53 @@ public sealed partial class PeerTransport
             return _settings.TrustedDevices.FirstOrDefault(peer => _settings.SlotAssignments.GetValueOrDefault(peer.Id) == slot);
     }
 
-    public async Task ReconnectRegisteredReceiverAsync(int slot, CancellationToken cancellationToken = default)
+    public Task ReconnectRegisteredReceiverAsync(int slot, CancellationToken cancellationToken = default)
     {
         var target = GetRegisteredReceiver(slot);
-        if (target is null || _sharedKey.Length == 0 || !NeedsConnection()) return;
+        return target is null ? Task.CompletedTask : ReconnectKnownReceiversAsync([(slot, target)], cancellationToken);
+    }
+
+    private bool NeedsReceiverConnection(string id) => _settings.Role == DeviceRole.Controller && _sharedKey.Length != 0 &&
+        _stop is { IsCancellationRequested: false } && !_connections.ContainsKey(id) && !_expectedReceivers.ContainsKey(id);
+
+    private async Task ReconnectKnownReceiversAsync((int Slot, TrustedDevice Peer)[] registered, CancellationToken ct)
+    {
+        var pending = registered.Where(item => NeedsReceiverConnection(item.Peer.Id)).ToArray();
+        if (pending.Length == 0) return;
+        var search = DiscoveryService.DiscoverReceiverCandidatesAsync(_settings.DiscoveryPort, ct);
+        await Task.WhenAll(pending.Select(item => TryReconnectReceiverAsync(item.Slot, item.Peer, search, ct))).ConfigureAwait(false);
+    }
+
+    private async Task TryReconnectReceiverAsync(int slot, TrustedDevice target, Task<DiscoveredReceiver[]> search, CancellationToken ct)
+    {
         DiscoveredReceiver? hint;
         lock (_settingsLock) _receiverHints.TryGetValue(target.Id, out hint);
-        if (hint is not null && MatchesTarget(hint))
-        {
-            var result = await ConnectReceiverAsync(hint, slot, allowEnrollment: false, cancellationToken).ConfigureAwait(false);
-            if (result.Success || !NeedsConnection()) return;
-        }
-        var candidates = await DiscoveryService.DiscoverReceiversAsync(_settings.DiscoveryPort, cancellationToken).ConfigureAwait(false);
-        if (NeedsConnection() && candidates.FirstOrDefault(MatchesTarget) is { } candidate)
-            await ConnectReceiverAsync(candidate, slot, allowEnrollment: false, cancellationToken).ConfigureAwait(false);
-
-        bool NeedsConnection() => _settings.Role == DeviceRole.Controller && _stop is { IsCancellationRequested: false } &&
-            !_connections.ContainsKey(target.Id) && !_expectedReceivers.ContainsKey(target.Id);
-        bool MatchesTarget(DiscoveredReceiver receiver) => receiver.DeviceId == target.Id &&
+        var direct = ProbeRememberedReceiverAsync(hint, ct);
+        await Task.WhenAll(search, direct).ConfigureAwait(false);
+        var found = await search.ConfigureAwait(false);
+        var remembered = await direct.ConfigureAwait(false);
+        bool Matches(DiscoveredReceiver receiver) => receiver.DeviceId == target.Id &&
             WireProtocol.SameFingerprint(receiver.Fingerprint, target.Fingerprint);
+        if (remembered is not null && !Matches(remembered))
+            Status("以前のIPでslaveの識別情報が変わりました。登録済みの指紋でLANを検索します。");
+
+        // A fresh address or interface takes priority over an endpoint from an earlier network.
+        var candidates = (remembered is null ? found : found.Append(remembered))
+            .Where(receiver => Matches(receiver) && !receiver.AlreadyConnected)
+            .DistinctBy(receiver => (receiver.Host, receiver.Port, receiver.SearchInterface)).Take(3);
+        foreach (var candidate in candidates)
+        {
+            if (!NeedsReceiverConnection(target.Id)) return;
+            var result = await ConnectReceiverAsync(candidate, slot, allowEnrollment: false, ct).ConfigureAwait(false);
+            if (result.Success) return;
+        }
+    }
+
+    private static async Task<DiscoveredReceiver?> ProbeRememberedReceiverAsync(DiscoveredReceiver? hint, CancellationToken ct)
+    {
+        if (hint is null) return null;
+        try { return await DiscoveryService.DiscoverReceiverAtAsync(hint.Host, hint.Port, ct).ConfigureAwait(false); }
+        catch (SocketException) { return null; }
     }
 
     private void RememberReceiverEndpoint(DiscoveredReceiver receiver, CancellationTokenSource lifetime)
@@ -297,7 +381,7 @@ public sealed partial class PeerTransport
                 _settings.TrustedDevices.Any(p => p.Id == receiver.DeviceId && WireProtocol.SameFingerprint(p.Fingerprint, receiver.Fingerprint)) &&
                 _settings.SlotAssignments.TryGetValue(receiver.DeviceId, out var slot) && slot is >= 2 and <= 4 &&
                 (_receiverHints.ContainsKey(receiver.DeviceId) || _receiverHints.Count < 3))
-                _receiverHints[receiver.DeviceId] = receiver with { AlreadyConnected = false };
+                _receiverHints[receiver.DeviceId] = receiver with { AlreadyConnected = false, SearchInterface = null };
         }
     }
 
@@ -330,13 +414,14 @@ public sealed partial class PeerTransport
         try { stopToken = stop.Token; }
         catch (ObjectDisposedException) { return new(false, "masterの接続を開始してください。"); }
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, stopToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(20));
+        timeout.CancelAfter(TimeSpan.FromSeconds(allowEnrollment ? 20 : 6));
         var permit = new ExpectedReceiver(receiver.Fingerprint, requestedSlot, Environment.TickCount64 + 30_000,
             allowEnrollment, new(TaskCreationOptions.RunContinuationsAsynchronously));
         if (!_expectedReceivers.TryAdd(receiver.DeviceId, permit)) return new(false, "このPCへの接続を処理中です。");
         try
         {
             using var socket = new UdpClient(AddressFamily.InterNetwork);
+            if (receiver.SearchInterface is { } local) socket.Client.Bind(new IPEndPoint(local, 0));
             socket.Connect(new IPEndPoint(address, receiver.Port));
             var nonce = Guid.NewGuid().ToString("N");
             await socket.SendAsync(JsonSerializer.SerializeToUtf8Bytes(new ReceiverDiscoveryPacket("sarukey-receiver-query-2", nonce)), timeout.Token).ConfigureAwait(false);
@@ -370,34 +455,17 @@ public sealed partial class PeerTransport
         {
             while (!ct.IsCancellationRequested)
             {
-                TrustedDevice[] known; Dictionary<string, int> slots; DiscoveredReceiver[] direct;
+                (int Slot, TrustedDevice Peer)[] registered;
                 lock (_settingsLock)
                 {
-                    known = _settings.TrustedDevices.ToArray(); slots = new(_settings.SlotAssignments);
-                    foreach (var id in _receiverHints.Where(h => !slots.ContainsKey(h.Key) ||
-                        !known.Any(p => p.Id == h.Key && WireProtocol.SameFingerprint(p.Fingerprint, h.Value.Fingerprint))).Select(h => h.Key).ToArray())
+                    registered = _settings.TrustedDevices.Select(peer => (Slot: _settings.SlotAssignments.GetValueOrDefault(peer.Id), Peer: peer))
+                        .Where(item => item.Slot is >= 2 and <= 4).ToArray();
+                    foreach (var id in _receiverHints.Where(h => !registered.Any(item => item.Peer.Id == h.Key &&
+                        WireProtocol.SameFingerprint(item.Peer.Fingerprint, h.Value.Fingerprint))).Select(h => h.Key).ToArray())
                         _receiverHints.Remove(id);
-                    direct = _receiverHints.Values.Where(p => !_connections.ContainsKey(p.DeviceId)).ToArray();
                 }
-                if (known.Any(x => !_connections.ContainsKey(x.Id)))
-                {
-                    try
-                    {
-                        await Task.WhenAll(direct.Select(async hint =>
-                        {
-                            var candidate = await DiscoveryService.DiscoverReceiverAtAsync(hint.Host, hint.Port, ct).ConfigureAwait(false);
-                            if (candidate is null || candidate.AlreadyConnected) return;
-                            if (candidate.DeviceId != hint.DeviceId || !WireProtocol.SameFingerprint(candidate.Fingerprint, hint.Fingerprint))
-                            { Status("slaveの識別情報が変わったため、自動再接続を見送りました。"); return; }
-                            await ConnectReceiverAsync(candidate, slots[candidate.DeviceId], allowEnrollment: false, ct).ConfigureAwait(false);
-                        })).ConfigureAwait(false);
-                        var found = await DiscoveryService.DiscoverReceiversAsync(_settings.DiscoveryPort, ct).ConfigureAwait(false);
-                        await Task.WhenAll(found.Where(x => !x.AlreadyConnected && !_connections.ContainsKey(x.DeviceId) &&
-                            known.Any(k => k.Id == x.DeviceId && WireProtocol.SameFingerprint(k.Fingerprint, x.Fingerprint)) && slots.ContainsKey(x.DeviceId))
-                            .Select(x => ConnectReceiverAsync(x, slots[x.DeviceId], allowEnrollment: false, ct))).ConfigureAwait(false);
-                    }
-                    catch (SocketException) { Status("ネットワークの準備を待ち、登録済みPCを再検索します。"); }
-                }
+                try { await ReconnectKnownReceiversAsync(registered, ct).ConfigureAwait(false); }
+                catch (SocketException) { Status("ネットワークの準備を待ち、登録済みPCを再検索します。"); }
                 await Task.Delay(5000, ct).ConfigureAwait(false);
             }
         }

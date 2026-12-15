@@ -132,6 +132,54 @@ internal static class DirectReceiverTests
         await Until(() => controller.Peers.Count == 1 && receiver.Peers.Count == 1, ct);
         check(registrations == 2 && controller.Peers.Single().Slot == 3,
             "remembered IP reconnects the pinned receiver without broadcast discovery or a new registration");
+
+        // The registered receiver moves to a new endpoint while the master stays running.
+        // The old endpoint still answers discovery but cannot complete a connection.
+        await receiver.StopAsync();
+        await Until(() => controller.Peers.Count == 0, ct);
+        using var stale = new UdpClient(new IPEndPoint(IPAddress.Loopback, port));
+        using var observe = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        int invitationsToStale = 0;
+        var staleResponder = RespondFromOldEndpointAsync(stale, selected, () => Interlocked.Increment(ref invitationsToStale), observe.Token);
+        try
+        {
+            int newPort = UdpPort();
+            receiverSettings.DiscoveryPort = newPort;
+            controllerSettings.DiscoveryPort = newPort;
+            await receiver.StartAsync(receiverSettings, desktop, ct);
+            var fresh = (await DiscoveryService.DiscoverReceiversAsync(newPort, ct)).Single(p => p.DeviceId == selected.DeviceId);
+            check(fresh.SearchInterface?.Equals(IPAddress.Loopback) == true,
+                "LAN discovery carries the local interface that received the response");
+            await controller.ReconnectRegisteredReceiverAsync(3, ct);
+            await Until(() => controller.Peers.Count == 1 && receiver.Peers.Count == 1, ct);
+            check(controller.Peers.Single().Slot == 3 && registrations == 2 && Volatile.Read(ref invitationsToStale) == 0,
+                "registered receiver reconnects at the newly discovered endpoint without inviting the stale endpoint");
+        }
+        finally
+        {
+            observe.Cancel();
+            await staleResponder;
+        }
+    }
+
+    private static async Task RespondFromOldEndpointAsync(UdpClient socket, DiscoveredReceiver previous, Action onInvitation, CancellationToken ct)
+    {
+        try
+        {
+            while (true)
+            {
+                var request = await socket.ReceiveAsync(ct);
+                var packet = DiscoveryService.ParseReceiverPacket(request.Buffer);
+                if (packet is { Type: "sarukey-receiver-query-2" })
+                {
+                    var response = new ReceiverDiscoveryPacket("sarukey-receiver-2", packet.Nonce, previous.DeviceId,
+                        previous.Name, previous.Fingerprint, new string('A', 64));
+                    await socket.SendAsync(JsonSerializer.SerializeToUtf8Bytes(response), request.RemoteEndPoint, ct);
+                }
+                else if (packet is { Type: "sarukey-invite-2" }) onInvitation();
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
     }
 
     private static int UdpPort() { using var socket = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)); return ((IPEndPoint)socket.Client.LocalEndPoint!).Port; }

@@ -26,6 +26,8 @@ v0.2.10では、Ubuntu Desktop x64向けのLinux slave検証版を同じリリ�
 
 v0.2.11では、Ubuntu 24.04のXfce/X11でLinux slaveのポインターが動かない問題を修正しました。 [v0.2.11の配布物](https://github.com/sarulab-ou/SaruKey/releases/tag/v0.2.11)
 
+v0.2.12では、masterが新しいLAN検索結果を優先するようにし、Windows・Linuxのslaveでソケット障害後に検索用UDP待受を再開する処理を追加しました。 [v0.2.12の配布物](https://github.com/sarulab-ou/SaruKey/releases/tag/v0.2.12)
+
 ## ビルド
 
 Windows版.NET 10 SDKで、リポジトリのルートから実行します。
@@ -38,7 +40,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-setup.ps1
 dotnet run --project tests/SaruKey.NetworkTests -c Release -- --large-transfer
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1 -Version 0.2.11
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1 -Version 0.2.12
 ```
 
 NSISは`-NsisPath`、`NSIS_PATH`、PATH、既定のインストール先を優先します。見つからない場合は固定版3.13をダウンロードし、固定SHA-256を照合して`artifacts/tools`へ配置します。初回のみネット接続が必要です。同梱.NETランタイムのライセンス・第三者通知も収録します。
@@ -47,8 +49,8 @@ NSISは`-NsisPath`、`NSIS_PATH`、PATH、既定のインストール先を優�
 
 | GitHub Releaseの配布物 | 用途 |
 |---|---|
-| `SaruKey_0.2.11_x64-setup.exe` | Windowsの初回導入・手動更新・アプリ内更新に使う管理者インストーラ |
-| `SaruKey_0.2.11_linux-x64.tar.gz` | Ubuntu x64のslave検証用パッケージ |
+| `SaruKey_0.2.12_x64-setup.exe` | Windowsの初回導入・手動更新・アプリ内更新に使う管理者インストーラ |
+| `SaruKey_0.2.12_linux-x64.tar.gz` | Ubuntu x64のslave検証用パッケージ |
 | `SHA256SUMS` | 上記2点のSHA-256 |
 
 Linuxのローカルビルドと導入は[Ubuntu向けガイド](linux.md)を参照してください。GitHub Actionsが両OSの成果物とチェックサムを同じリリースに公開します。配布物は未署名です。

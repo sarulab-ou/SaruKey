@@ -42,6 +42,7 @@ internal static class SharedDiscoveryTests
             await SignedTcpTests.RunAsync(root, desktop, Check, ct);
             await DirectReceiverTests.RunAsync(root, desktop, Check, ct);
             await DiscoveryBindRecoveryAsync(root, key, desktop, Check, ct);
+            await ReceiverDiscoveryRestartsAsync(Check, ct);
             await using var receiver = new PeerTransport(Path.Combine(root, "receiver"));
             int enrollmentChecks = 0;
             receiver.ConfirmPairingAsync = request => { Interlocked.Increment(ref enrollmentChecks); return Task.FromResult(request.SharedKeyVerified); };
@@ -198,6 +199,52 @@ internal static class SharedDiscoveryTests
             check(expiredRejected && !listener.Pending(), "expired valid-key invitation cannot trigger a callback connection");
         }
         finally { listener.Stop(); }
+    }
+
+    private static async Task ReceiverDiscoveryRestartsAsync(Action<bool, string> check, CancellationToken ct)
+    {
+        using var run = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        run.CancelAfter(TimeSpan.FromSeconds(10));
+        var token = run.Token;
+        using var initial = new UdpClient(new IPEndPoint(IPAddress.Any, 0));
+        int port = ((IPEndPoint)initial.Client.LocalEndPoint!).Port;
+        using var client = new UdpClient(AddressFamily.InterNetwork);
+        client.Connect(IPAddress.Loopback, port);
+        var rebound = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        UdpClient? occupied = null;
+        int failures = 0;
+        var loop = PeerTransport.MaintainReceiverDiscoveryAsync(initial, port, async (socket, cancellation) =>
+        {
+            bool first = ReferenceEquals(socket, initial);
+            if (!first) rebound.TrySetResult();
+            var packet = await socket.ReceiveAsync(cancellation);
+            await socket.SendAsync(packet.Buffer, packet.RemoteEndPoint, cancellation);
+            if (first) throw new SocketException((int)SocketError.NetworkDown);
+            await Task.Delay(Timeout.Infinite, cancellation);
+        }, _ =>
+        {
+            if (++failures == 1)
+                occupied = new UdpClient(new IPEndPoint(IPAddress.Any, port));
+            else
+                occupied?.Dispose();
+        }, token);
+        try
+        {
+            await client.SendAsync(new byte[] { 1 }, token);
+            check((await client.ReceiveAsync(token)).Buffer is [1], "receiver discovery responds before the simulated network fault");
+            await rebound.Task.WaitAsync(token);
+            await client.SendAsync(new byte[] { 2 }, token);
+            check((await client.ReceiveAsync(token)).Buffer is [2] && failures == 2,
+                "receiver discovery reopens its UDP port after a socket fault and a temporary bind failure");
+        }
+        finally
+        {
+            run.Cancel();
+            try { await loop; }
+            finally { occupied?.Dispose(); }
+        }
+        using var afterStop = new UdpClient(new IPEndPoint(IPAddress.Any, port));
+        check(loop.IsCompletedSuccessfully, "stopping receiver discovery releases the recovered socket");
     }
 
     private static async Task DiscoveryBindRecoveryAsync(string root, string key, DesktopInfo desktop, Action<bool, string> check, CancellationToken ct)

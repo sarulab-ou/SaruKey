@@ -338,13 +338,23 @@ public sealed partial class PeerTransport : IPeerTransport
                 var endpoint = automatic
                     ? await _invitations.Reader.ReadAsync(ct).ConfigureAwait(false)
                     : new InvitedController(_settings.ControllerHost, _settings.ControlPort, _settings.BulkPort, "", "", _settings.ClientSlot);
+                long remaining = endpoint.Expires - Environment.TickCount64;
+                if (automatic && remaining <= 0)
+                {
+                    ReportReceiverDiagnostic("invite-expired", "期限切れの接続依頼を破棄しました。新しい検索と接続依頼を待っています。");
+                    continue;
+                }
                 Status(automatic ? "masterからの接続要求を確認しています…" : $"{endpoint.Host} に接続しています…");
                 tcp = new TcpClient { NoDelay = true };
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                timeout.CancelAfter(automatic ? TimeSpan.FromSeconds(15) : TimeSpan.FromMinutes(2));
+                timeout.CancelAfter(automatic ? TimeSpan.FromMilliseconds(remaining) : TimeSpan.FromMinutes(2));
                 stage = "masterへのTCP接続";
                 ReportReceiverDiagnostic("tcp-start", $"masterへのTCP接続を開始します。{(automatic ? endpoint.Host + ":" : "ポート ")}{endpoint.ControlPort}。");
-                await tcp.ConnectAsync(endpoint.Host, endpoint.ControlPort, timeout.Token).ConfigureAwait(false);
+                using (var connect = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token))
+                {
+                    if (automatic) connect.CancelAfter(TimeSpan.FromSeconds(4));
+                    await tcp.ConnectAsync(endpoint.Host, endpoint.ControlPort, connect.Token).ConfigureAwait(false);
+                }
                 stage = _settings.UseSignedTcp ? "平文TCPの端末認証" : "TLS・端末認証";
                 ReportReceiverDiagnostic("auth-start", $"TCP接続が成立しました。{stage}を開始します。");
                 var authenticated = await AuthenticateAsync(tcp, false, "control", null, timeout.Token, endpoint).ConfigureAwait(false);
@@ -400,7 +410,7 @@ public sealed partial class PeerTransport : IPeerTransport
             }
             if (!ct.IsCancellationRequested && !_authenticationFailed)
             {
-                failures = Math.Min(failures + 1, 5);
+                failures = automatic ? 1 : Math.Min(failures + 1, 5);
                 try { await Task.Delay(TimeSpan.FromSeconds(failures), ct).ConfigureAwait(false); }
                 catch (OperationCanceledException) { break; }
             }
